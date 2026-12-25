@@ -36,6 +36,10 @@ The buttons and screens follow esp32-ioptron_smart_eq_controller. A hold is 0.6 
 | A (bottom button) or Start | Play | Select | NES A, Start |
 | B (right button) | Open menu | Back | NES B |
 | Select | Open menu | Back | Select |
+| X (left button) | | | Turbo A |
+| Y (top button) | | | Turbo B |
+
+Hold a turbo button to press A or B 15 times per second.
 
 The menu has BT gamepads, PC keyboard, Rescan SD card and Forget all gamepads. The pause menu has Resume game, BT gamepads, PC keyboard and Exit to library. While a gamepad is connecting, any button cancels.
 
@@ -70,7 +74,7 @@ Send these characters in the serial monitor:
 
 | Key | Action |
 | --- | --- |
-| F | Print emulated (emu) and displayed (lcd) frame rates, worst frame time, late frames and LCD times since the last F |
+| F | Print emulated (emu) and displayed (lcd) frame rates, worst frame time, late frames, LCD times and presses of A and B (taps) since the last F |
 | U, D, A, B | Up, down, select (BOOT) and back (hold BOOT). In a game, B returns to the library and the others open the pause menu |
 | P | Send a screenshot. tools/tftshot.py decodes it |
 | M | Switch between DMA and polled SPI for comparison |
@@ -91,4 +95,4 @@ The emulator uses [Retro-Go Nofrendo](https://github.com/ducalex/retro-go/tree/4
 
 Hold BOOT to open the menu and select PC keyboard. Run python controller.py on this PC. It finds the board by its Bluetooth service. Install bleak and pygame-ce first. The controller uses an opt-in BLE service called NES-PAD. It accepts nearby writers without authentication until reset, so use it in a trusted location. While PC input is active the board pauses new gamepad discovery. Close the window to resume discovery.
 
-Focus the window. Use arrows to navigate, X for A/open, Z for B/menu/back, Enter for Start and right Shift for Select. Hold Enter + right Shift to return to the browser. Esc closes the controller.
+Focus the window. Use arrows to navigate, X for A/open, Z for B/menu/back, Enter for Start and right Shift for Select. In a game, hold S for turbo A and A for turbo B. Hold Enter + right Shift to return to the library. Esc closes the controller.

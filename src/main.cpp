@@ -7,6 +7,7 @@
 #include "display.h"
 #include "gamepads.h"
 #include "pace.h"
+#include "turbo.h"
 #include "app.h"
 #include "buttons.h"
 #include "ui.h"
@@ -18,7 +19,7 @@ constexpr int TFT_CS=25, SD_CS=33, TOUCH_CS=4;
 Adafruit_ST7789 lcd(TFT_CS,26,27);
 ControllerPtr pad=nullptr;
 extern "C" void pc_setup();
-extern "C" void pc_input(uint8_t);
+extern "C" void pc_input(uint16_t);
 extern "C" int pc_read();
 bool pc=false;
 constexpr int pageSize=112;
@@ -119,7 +120,7 @@ spi_flash_mmap_handle_t handle;
 Pace pace;
 struct {
     int64_t since;
-    uint32_t frames,worst,stall,late,slips;
+    uint32_t frames,worst,stall,late,slips,taps[2];
 } perf;
 void resetPerf(){
     perf={};
@@ -162,8 +163,8 @@ void printPerf(){
     auto d=displayTakeStats();
     Serial.printf("Perf %.1fs emu=%.1f lcd=%.1f every=%d worst=%uus stall=%uus late=%u slips=%u ",
         s,perf.frames/s,d.frames/s,pace.interval,perf.worst,perf.stall,perf.late,perf.slips);
-    Serial.printf("lcd_max=%uus gap_max=%uus sent=%u%% queue=%d dma=%d\n",
-        d.sendMax,d.gapMax,d.frames?d.bands*100/(d.frames*60):0,displayQueueSize(),displayDma());
+    Serial.printf("lcd_max=%uus gap_max=%uus sent=%u%% queue=%d dma=%d taps=%u,%u\n",
+        d.sendMax,d.gapMax,d.frames?d.bands*100/(d.frames*60):0,displayQueueSize(),displayDma(),perf.taps[0],perf.taps[1]);
     resetPerf();
 }
 
@@ -387,8 +388,15 @@ void loop(){
     deadline+=Pace::FRAME_US;
 
     heldAtStart&=keys;
+    // Turbo: X and Y on the gamepad
+    static Turbo turbo;
+    static uint8_t sent=0;
+    uint8_t held=(pad?(pad->x()?1:0)|(pad->y()?2:0):0)|(pc?report>>8&3:0);
+    uint8_t out=(keys&~heldAtStart)|turbo.next(held);
+    for(int i=0;i<2;i++) if((out&~sent)>>i&1) perf.taps[i]++;
+    sent=out;
     bool draw=pace.next(late,displayQueued());
-    run_frame(keys&~heldAtStart,draw);
+    run_frame(out,draw);
     uint32_t took=esp_timer_get_time()-t, stall=displayStall();
     pace.emulated(draw,took);
     pace.sent(displayLastSend());

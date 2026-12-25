@@ -14,14 +14,16 @@ static const uint8_t report[]={0xd3,0x61,0x61,0xa1,0x17,0xe8,0x45,0x7a,0x94,0xd2
 static uint8_t adv[]={2,1,6,8,9,'N','E','S','-','P','A','D',17,7,
     0x40,0x1a,0xc1,0xee,0x01,0xb6,0xd2,0x94,0x7a,0x45,0xe8,0x17,0xa0,0x61,0x61,0xd3};
 
-void pc_input(uint8_t value){
+// Low byte: NES buttons. Bits 8 and 9: turbo A and turbo B.
+void pc_input(uint16_t value){
     portENTER_CRITICAL(&lock);
     last_report=(uint32_t)(esp_timer_get_time()/1000);
     buttons=value;
     portEXIT_CRITICAL(&lock);
 }
 static int receive(hci_con_handle_t conn,uint16_t handle,uint16_t mode,uint16_t offset,uint8_t *buf,uint16_t len){
-    if(handle==report_handle && len==1 && !offset && mode==ATT_TRANSACTION_MODE_NONE) pc_input(buf[0]);
+    if(handle==report_handle && (len==1 || len==2) && !offset && mode==ATT_TRANSACTION_MODE_NONE)
+        pc_input(buf[0]|(len==2?buf[1]<<8:0));
     return 0;
 }
 static void setup_channel(void *arg){

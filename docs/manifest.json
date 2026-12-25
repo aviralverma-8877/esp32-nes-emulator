@@ -1,6 +1,6 @@
 {
   "name": "ESP32 NES Handheld",
-  "version": "2026.12.25-1450",
+  "version": "2026.12.25-1459",
   "new_install_prompt_erase": true,
   "builds": [
     {
