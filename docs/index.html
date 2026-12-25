@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 NES Handheld: Web Flasher</title>
+<script type="module"
+        src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2.5rem 1.25rem 4rem;
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: #d7dce5; background: #0b0f1a;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  main { width: 100%; max-width: 640px; }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; color: #fff; }
+  .sub { color: #8b94a7; margin: 0 0 2rem; }
+  .card {
+    background: #121826; border: 1px solid #232b3d; border-radius: 12px;
+    padding: 1.5rem; margin: 1rem 0; text-align: center;
+  }
+  button.flash {
+    background: #ffd15c; color: #0b0f1a; border: 0; border-radius: 8px;
+    font: inherit; font-weight: 600; padding: .6rem 1.4rem; cursor: pointer;
+  }
+  .unsupported { color: #ff8c8c; font-size: .9rem; }
+  h2 { font-size: 1rem; color: #fff; margin: 1.75rem 0 .5rem; }
+  ol { margin: .5rem 0; padding-left: 1.25rem; }
+  li { margin: .3rem 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .86em;
+    background: #121826; border: 1px solid #232b3d; border-radius: 6px; padding: .1rem .35rem; }
+  a { color: #ffd15c; }
+  .muted { color: #8b94a7; font-size: .88rem; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; margin: .5rem 0; }
+  td, th { border: 1px solid #232b3d; padding: .4rem .6rem; text-align: left; }
+  th { color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ESP32 NES Handheld</h1>
+  <p class="sub">NES emulator for the original ESP32 with an ST7789 screen, microSD card and Bluetooth gamepads</p>
+
+  <div class="card">
+    <esp-web-install-button manifest="./manifest.json">
+      <button slot="activate" class="flash">Connect &amp; Flash</button>
+      <span slot="unsupported" class="unsupported">
+        This browser can't flash the board. Use <b>Chrome</b> or <b>Edge</b> on a computer.
+      </span>
+      <span slot="not-allowed" class="unsupported">This page must be opened over HTTPS.</span>
+    </esp-web-install-button>
+    <p class="muted" id="ver"></p>
+  </div>
+
+  <h2>Before you flash</h2>
+  <p>This replaces the firmware on the board. It is made for an ESP32-WROOM-32 with 4&nbsp;MB flash
+     wired as shown <a href="#wiring">below</a>. It does not run on the ESP32-S2, S3 or C3.</p>
+
+  <h2>How to flash</h2>
+  <ol>
+    <li>Connect the board with a USB data cable. Close any serial monitor that is using it.</li>
+    <li>Click <b>Connect &amp; Flash</b> and pick the board's serial port, often named CH340 or CP210x.</li>
+    <li>Choose <b>Install</b>. Tick <b>Erase device</b> the first time. Leave it off when updating,
+        to keep your paired gamepads.</li>
+    <li>If it can't connect, hold <b>BOOT</b> while it tries.</li>
+  </ol>
+
+  <h2>Start playing</h2>
+  <ol>
+    <li>Format a microSD card as FAT32, make a folder named <code>roms</code> and copy your own
+        <code>.nes</code> files into it (up to 1&nbsp;MB each). No games are included. To try the buttons, use
+        <a href="https://github.com/aviralverma-8877/esp32-nes-emulator/raw/main/dist/ButtonTest.nes">ButtonTest.nes</a>.</li>
+    <li>Put the card in and restart the board.</li>
+    <li>Hold BOOT to open the menu, choose <b>BT gamepads</b> and put the gamepad in pairing mode.
+        Select it when it appears.</li>
+  </ol>
+
+  <h2>Buttons</h2>
+  <div class="scroll"><table>
+    <tr><th>Button</th><th>Library</th><th>Menus</th><th>In a game</th></tr>
+    <tr><td>A</td><td>Up</td><td>Up</td><td>Pause menu</td></tr>
+    <tr><td>B</td><td>Down</td><td>Down</td><td>Pause menu</td></tr>
+    <tr><td>BOOT</td><td>Play</td><td>Select</td><td>Pause menu</td></tr>
+    <tr><td>Hold BOOT</td><td>Open menu</td><td>Back</td><td>Return to library</td></tr>
+  </table></div>
+  <p class="muted">There is no sound, and saved games are not kept.</p>
+
+  <h2 id="wiring">Wiring</h2>
+  <div class="scroll"><table>
+    <tr><th>Signal</th><th>GPIO</th></tr>
+    <tr><td>SPI SCK / MISO / MOSI (screen and microSD)</td><td>18 / 19 / 23</td></tr>
+    <tr><td>Screen CS / DC / reset</td><td>25 / 26 / 27</td></tr>
+    <tr><td>microSD CS</td><td>33</td></tr>
+    <tr><td>Touch CS (held high)</td><td>4</td></tr>
+    <tr><td>A / B, active low with external pull-ups</td><td>36 / 39</td></tr>
+    <tr><td>BOOT</td><td>0</td></tr>
+  </table></div>
+
+  <p class="muted"><a href="https://github.com/aviralverma-8877/esp32-nes-emulator">Source code and build
+     instructions</a>. Uses Nofrendo (from Retro-Go), Bluepad32 and BTstack. BTstack is free for
+     non-commercial use only.</p>
+</main>
+<script>
+  fetch("./manifest.json").then(r => r.json())
+    .then(m => { document.getElementById("ver").textContent = "Firmware " + m.version; })
+    .catch(() => {});
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+.deps/
+.pio/
+__pycache__/
+build.log
+backups/
+ESP32-EasyEDA/
+dist/nes-esp32.bin
+lib/nofrendo/docs/
