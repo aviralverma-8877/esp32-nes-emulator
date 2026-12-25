@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 NES Handheld: PC controller</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2.5rem 1.25rem 4rem;
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: #d7dce5; background: #0b0f1a;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  main { width: 100%; max-width: 640px; }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; color: #fff; }
+  .sub { color: #8b94a7; margin: 0 0 1.5rem; }
+  .card {
+    background: #121826; border: 1px solid #232b3d; border-radius: 12px;
+    padding: 1.5rem; margin: 1rem 0; text-align: center;
+  }
+  .card.live { border-color: #56e8cc; }
+  button {
+    background: #ffd15c; color: #0b0f1a; border: 0; border-radius: 8px;
+    font: inherit; font-weight: 600; padding: .6rem 1.4rem; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { margin: .9rem 0 0; }
+  #status.error { color: #ff8c8c; }
+  #status.ok { color: #56e8cc; }
+  .keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: .5rem; }
+  .key {
+    display: flex; justify-content: space-between; align-items: center;
+    background: #121826; border: 1px solid #232b3d; border-radius: 8px; padding: .5rem .75rem;
+  }
+  .key.on { background: #56e8cc; border-color: #56e8cc; color: #0b0f1a; }
+  .key.on kbd { color: #0b0f1a; }
+  kbd { font: inherit; font-weight: 600; color: #fff; }
+  h2 { font-size: 1rem; color: #fff; margin: 1.75rem 0 .5rem; }
+  ol { margin: .5rem 0; padding-left: 1.25rem; }
+  li { margin: .3rem 0; }
+  a { color: #ffd15c; }
+  .muted { color: #8b94a7; font-size: .88rem; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="./">&larr; Web flasher</a></p>
+  <h1>PC controller</h1>
+  <p class="sub">Play on the handheld with this computer's keyboard, over Bluetooth</p>
+
+  <div class="card" id="card">
+    <button id="connect">Connect</button>
+    <p id="status" role="status">Not connected</p>
+  </div>
+
+  <div class="keys" id="keys"></div>
+  <p class="muted">In the library and menus, the arrows move, X opens and Z goes back.
+     Hold Enter + right Shift for 1.5 seconds to leave a game.</p>
+
+  <h2>How to connect</h2>
+  <ol>
+    <li>Turn on Bluetooth on this computer and open this page in Chrome or Edge.</li>
+    <li>On the handheld, hold <b>BOOT</b> to open the menu and select <b>PC keyboard</b>.
+        Do this again whenever the handheld restarts.</li>
+    <li>Click <b>Connect</b>, pick <b>NES-PAD</b> and click <b>Pair</b>.</li>
+    <li>Keep this page in front while you play. Keys only work while it has focus.</li>
+  </ol>
+  <p class="muted">The handheld accepts a keyboard from anyone nearby until it restarts.
+     If NES-PAD isn't listed, close any other controller connected to it.</p>
+</main>
+<script>
+  // Same protocol as controller.py: 16-bit little-endian button mask, repeated
+  // every 100 ms because the firmware releases all buttons after 350 ms of silence.
+  const SERVICE = "d36161a0-17e8-457a-94d2-b601eec11a40";
+  const REPORT = "d36161a1-17e8-457a-94d2-b601eec11a40";
+  const KEYS = [ // KeyboardEvent.code, key label, function, bit
+    ["ArrowUp", "↑", "Up", 4], ["ArrowDown", "↓", "Down", 5],
+    ["ArrowLeft", "←", "Left", 6], ["ArrowRight", "→", "Right", 7],
+    ["KeyX", "X", "A", 0], ["KeyZ", "Z", "B", 1],
+    ["KeyS", "S", "Turbo A", 8], ["KeyA", "A", "Turbo B", 9],
+    ["Enter", "Enter", "Start", 3], ["ShiftRight", "Right Shift", "Select", 2],
+  ];
+  const REPEAT_MS = 100, MIN_PRESS_MS = 50; // a quick tap must last a few game frames
+
+  const $ = id => document.getElementById(id);
+  const button = $("connect");
+  const keys = new Map();
+  for (const [code, label, name, bit] of KEYS) {
+    const el = document.createElement("div");
+    const kbd = document.createElement("kbd");
+    el.className = "key";
+    kbd.textContent = label;
+    el.append(kbd, name);
+    $("keys").append(el);
+    keys.set(code, { el, bit, down: false, since: -Infinity });
+  }
+
+  let device = null, report = null, busy = false, lastMask = -1, lastSent = 0;
+
+  function status(text, kind = "") {
+    $("status").textContent = text;
+    $("status").className = kind;
+  }
+  function releaseAll() {
+    for (const k of keys.values()) { k.down = false; k.since = -Infinity; }
+  }
+  function currentMask() {
+    const now = performance.now();
+    let mask = 0;
+    for (const k of keys.values()) {
+      const on = k.down || now - k.since < MIN_PRESS_MS;
+      k.el.classList.toggle("on", on);
+      if (on) mask |= 1 << k.bit;
+    }
+    return mask;
+  }
+  // Chrome allows one GATT operation at a time, so the newest state waits its turn.
+  async function pump() {
+    const mask = currentMask();
+    if (!report || busy) return;
+    if (mask === lastMask && performance.now() - lastSent < REPEAT_MS) return;
+    busy = true;
+    lastMask = mask;
+    lastSent = performance.now();
+    try {
+      await report.writeValueWithoutResponse(Uint8Array.of(mask & 255, mask >> 8));
+    } catch (e) {
+      lastMask = -1; // try again; a lost connection is reported by its own event
+      console.warn(e);
+    } finally {
+      busy = false;
+    }
+  }
+  setInterval(pump, 10);
+
+  function disconnected() {
+    report = null;
+    releaseAll();
+    button.textContent = "Connect";
+    button.disabled = false;
+    $("card").classList.remove("live");
+    status("Disconnected");
+  }
+  async function connect() {
+    button.disabled = true;
+    status("Pick NES-PAD in the list");
+    try {
+      const picked = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+      if (picked !== device) picked.addEventListener("gattserverdisconnected", disconnected);
+      device = picked;
+      status("Connecting…");
+      const server = await device.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE);
+      const characteristic = await service.getCharacteristic(REPORT);
+      releaseAll();
+      lastMask = -1;
+      report = characteristic;
+      button.textContent = "Disconnect";
+      button.blur(); // Enter is Start now
+      $("card").classList.add("live");
+      status("Connected. Use the keyboard to play.", "ok");
+    } catch (e) {
+      device?.gatt.disconnect();
+      if (e.name === "NotFoundError") status("No handheld selected");
+      else status("Could not connect: " + e.message, "error");
+    }
+    button.disabled = false;
+  }
+  button.addEventListener("click", () => {
+    // The firmware releases every button once reports stop.
+    if (report) device.gatt.disconnect();
+    else connect();
+  });
+
+  addEventListener("keydown", e => {
+    const k = keys.get(e.code);
+    if (!k || !report || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault(); // no scrolling or button clicks
+    if (e.repeat) return;
+    k.down = true;
+    k.since = performance.now();
+    pump();
+  });
+  addEventListener("keyup", e => {
+    const k = keys.get(e.code);
+    if (!k) return;
+    k.down = false;
+    pump();
+  });
+  addEventListener("blur", () => { releaseAll(); pump(); });
+
+  if (!navigator.bluetooth) {
+    button.disabled = true;
+    status("This browser can't use Bluetooth. Open this page in Chrome or Edge on a computer.", "error");
+  } else {
+    navigator.bluetooth.getAvailability().then(ok => {
+      if (!ok) status("Bluetooth is off or missing on this computer.", "error");
+    });
+  }
+</script>
+</body>
+</html>

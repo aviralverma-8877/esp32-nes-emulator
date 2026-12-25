@@ -91,8 +91,12 @@ The emulator uses [Retro-Go Nofrendo](https://github.com/ducalex/retro-go/tree/4
 
 
 
-## Windows Bluetooth keyboard controller
+## PC keyboard controller
 
-Hold BOOT to open the menu and select PC keyboard. Run python controller.py on this PC. It finds the board by its Bluetooth service. Install bleak and pygame-ce first. The controller uses an opt-in BLE service called NES-PAD. It accepts nearby writers without authentication until reset, so use it in a trusted location. While PC input is active the board pauses new gamepad discovery. Close the window to resume discovery.
+Hold BOOT to open the menu and select PC keyboard. Then open the [PC controller](https://aviralverma-8877.github.io/esp32-nes-emulator/controller.html) in Chrome or Edge on a computer with Bluetooth, click Connect and pick NES-PAD. Nothing needs to be installed.
 
-Focus the window. Use arrows to navigate, X for A/open, Z for B/menu/back, Enter for Start and right Shift for Select. In a game, hold S for turbo A and A for turbo B. Hold Enter + right Shift to return to the library. Esc closes the controller.
+Alternatively, run python controller.py on the PC. It finds the board by its Bluetooth service. Install bleak and pygame-ce first.
+
+The controller uses an opt-in BLE service called NES-PAD. It accepts nearby writers without authentication until reset, so use it in a trusted location. While PC input is active the board pauses new gamepad discovery. Disconnect or close the controller to resume discovery.
+
+Focus the page or window. Use arrows to navigate, X for A/open, Z for B/menu/back, Enter for Start and right Shift for Select. In a game, hold S for turbo A and A for turbo B. Hold Enter + right Shift to return to the library. Esc closes controller.py.

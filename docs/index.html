@@ -26,6 +26,10 @@
     background: #ffd15c; color: #0b0f1a; border: 0; border-radius: 8px;
     font: inherit; font-weight: 600; padding: .6rem 1.4rem; cursor: pointer;
   }
+  a.controller {
+    display: inline-block; border: 1px solid #ffd15c; border-radius: 8px;
+    font-weight: 600; padding: .55rem 1.4rem; text-decoration: none;
+  }
   .unsupported { color: #ff8c8c; font-size: .9rem; }
   h2 { font-size: 1rem; color: #fff; margin: 1.75rem 0 .5rem; }
   ol { margin: .5rem 0; padding-left: 1.25rem; }
@@ -54,6 +58,11 @@
       <span slot="not-allowed" class="unsupported">This page must be opened over HTTPS.</span>
     </esp-web-install-button>
     <p class="muted" id="ver"></p>
+  </div>
+
+  <div class="card">
+    <a class="controller" href="./controller.html">PC controller</a>
+    <p class="muted">Already flashed? Play with this computer's keyboard over Bluetooth.</p>
   </div>
 
   <h2>Before you flash</h2>
