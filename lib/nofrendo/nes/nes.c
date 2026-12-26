@@ -64,7 +64,8 @@ IRAM_ATTR void nes_emulate(bool draw)
             nes.mapper->hblank(&nes);
         }
 
-        nes.cycles += nes.cycles_per_scanline;
+        /* A line is 341 / 3 = 113.67 cycles, make it 113, 114, 114 (29780 per frame) */
+        nes.cycles += nes.cycles_per_scanline + (nes.system != SYS_NES_PAL && nes.scanline % 3 != 0);
 
         elapsed_cycles += nes6502_execute(nes.cycles - elapsed_cycles);
         apu_fc_advance(elapsed_cycles);

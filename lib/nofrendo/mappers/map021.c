@@ -39,22 +39,40 @@ static struct
 } irq;
 
 static bool select_c000 = 0;
+static uint8 prg0;
+static int board;
 static uint8 lownybbles[8];
 static uint8 highnybbles[8];
 
 
+static void update_prg0(void)
+{
+    mmc_bankrom(8, select_c000 ? 0xC000 : 0x8000, prg0);
+    mmc_bankrom(8, select_c000 ? 0x8000 : 0xC000, -2);
+}
+
 static void map_write(uint32 address, uint8 value)
 {
+    /* Boards wire the two register select pins to different address lines.
+    ** Bring them to VRC4b's: bit 1 = select 0, bit 0 = select 1 */
+    uint32 a = address, sel0, sel1;
+    if (board == 25) /* VRC4b: A1, A0.  VRC4d: A3, A2 */
+        sel0 = (a >> 1) | (a >> 3), sel1 = a | (a >> 2);
+    else             /* VRC4a: A1, A2.  VRC4c: A6, A7 */
+        sel0 = (a >> 1) | (a >> 6), sel1 = (a >> 2) | (a >> 7);
+    address = (a & 0xF000) | (sel0 & 1) << 1 | (sel1 & 1);
+    if ((a & 0xD000) == 0x8000) /* $8000 and $A000 don't use them */
+        address = a & 0xF000;
+
     switch (address)
     {
     case 0x8000:
-        if (select_c000)
-            mmc_bankrom(8, 0xC000,value);
-        else
-            mmc_bankrom(8, 0x8000,value);
+        prg0 = value;
+        update_prg0();
         break;
 
     case 0x9000:
+    case 0x9002:
         switch (value & 3)
         {
             case 0: ppu_setmirroring(PPU_MIRROR_VERT); break;
@@ -63,7 +81,11 @@ static void map_write(uint32 address, uint8 value)
             case 3: ppu_setmirroring(PPU_MIRROR_SCR1); break;
         }
         break;
-    case 0x9002: select_c000=(value&0x02)>>1; break;
+    case 0x9001:
+    case 0x9003:
+        select_c000 = (value >> 1) & 1;
+        update_prg0();
+        break;
     case 0xA000: mmc_bankrom(8, 0xA000,value); break;
 
     case 0xB000: VRC_VBANK(0,value,0); break;
@@ -162,6 +184,8 @@ static void map_init(rom_t *cart)
     irq.enabled = irq.wait_state = 0;
     irq.counter = irq.latch = 0;
     select_c000 = false;
+    prg0 = 0;
+    board = cart->mapper_number;
     memset(lownybbles, 0, sizeof(lownybbles));
     memset(highnybbles, 0, sizeof(highnybbles));
 }

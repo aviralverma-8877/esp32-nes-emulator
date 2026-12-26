@@ -45,7 +45,7 @@ static struct
 {
     int counter, enabled;
     uint8 nybbles[4];
-    int clockticks;
+    int mask;
 } irq;
 
 static uint8 lownybbles[8];
@@ -81,51 +81,42 @@ static void map_write(uint32 address, uint8 value)
     case 0xD002: VRC_VBANK(7, value, 0); break;
     case 0xD003: VRC_VBANK(7, value, 1); break;
     case 0xE000:
-        irq.nybbles[0]=value&0x0F;
-        irq.clockticks= (irq.nybbles[0]) | (irq.nybbles[1]<<4) |
-                        (irq.nybbles[2]<<8) | (irq.nybbles[3]<<12);
-        irq.counter=(uint8)(irq.clockticks/114);
-        if(irq.counter>15) irq.counter-=16;
-        break;
     case 0xE001:
-        irq.nybbles[1]=value&0x0F;
-        irq.clockticks= (irq.nybbles[0]) | (irq.nybbles[1]<<4) |
-                        (irq.nybbles[2]<<8) | (irq.nybbles[3]<<12);
-        irq.counter=(uint8)(irq.clockticks/114);
-        if(irq.counter>15) irq.counter-=16;
-        break;
     case 0xE002:
-        irq.nybbles[2]=value&0x0F;
-        irq.clockticks= (irq.nybbles[0]) | (irq.nybbles[1]<<4) |
-                        (irq.nybbles[2]<<8) | (irq.nybbles[3]<<12);
-        irq.counter=(uint8)(irq.clockticks/114);
-        if(irq.counter>15) irq.counter-=16;
-        break;
     case 0xE003:
-        irq.nybbles[3]=value&0x0F;
-        irq.clockticks= (irq.nybbles[0]) | (irq.nybbles[1]<<4) |
-                        (irq.nybbles[2]<<8) | (irq.nybbles[3]<<12);
-        irq.counter=(uint8)(irq.clockticks/114);
-        if(irq.counter>15) irq.counter-=16;
+        irq.nybbles[address & 3] = value & 0x0F;
         break;
-    case 0xF000:
-        if(value&0x01) irq.enabled=true;
+    case 0xF000: // Reload and acknowledge
+        irq.counter = irq.nybbles[0] | irq.nybbles[1] << 4 | irq.nybbles[2] << 8 | irq.nybbles[3] << 12;
+        nes6502_irq_clear();
         break;
-    case 0xF001:
-        irq.enabled=value&0x01;
+    case 0xF001: // Control and acknowledge
+        irq.enabled = value & 1;
+        irq.mask = (value & 8) ? 0xF : (value & 4) ? 0xFF : (value & 2) ? 0xFFF : 0xFFFF;
+        nes6502_irq_clear();
         break;
     case 0xF002:
         switch(value&0x03)
         {
         case 0: ppu_setmirroring(PPU_MIRROR_HORI); break;
         case 1: ppu_setmirroring(PPU_MIRROR_VERT); break;
-        case 2: ppu_setmirroring(PPU_MIRROR_SCR1); break;
-        case 3: ppu_setmirroring(PPU_MIRROR_SCR1); break; // should this be zero?
+        case 2: ppu_setmirroring(PPU_MIRROR_SCR0); break;
+        case 3: ppu_setmirroring(PPU_MIRROR_SCR1); break;
         }
         break;
     default:
         break;
     }
+}
+
+static void map_hblank(nes_t *nes)
+{
+    if (!irq.enabled)
+        return;
+    int count = (irq.counter & irq.mask) - nes->cycles_per_scanline;
+    if (count < 0)
+        nes6502_irq();
+    irq.counter = (irq.counter & ~irq.mask) | (count & irq.mask);
 }
 
 static void map_getstate(uint8 *state)
@@ -144,6 +135,7 @@ static void map_setstate(uint8 *state)
 static void map_init(rom_t *cart)
 {
     memset(&irq, 0, sizeof(irq));
+    irq.mask = 0xFFFF;
     memset(lownybbles, 0, sizeof(lownybbles));
     memset(highnybbles, 0, sizeof(highnybbles));
     memset(lowprgnybbles, 0, sizeof(lowprgnybbles));
@@ -157,7 +149,7 @@ mapintf_t map18_intf =
     .name       = "Jaleco SS8806",
     .init       = map_init,
     .vblank     = NULL,
-    .hblank     = NULL,
+    .hblank     = map_hblank,
     .get_state  = map_getstate,
     .set_state  = map_setstate,
     .mem_read   = {},

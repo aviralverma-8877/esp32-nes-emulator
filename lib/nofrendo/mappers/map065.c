@@ -25,14 +25,21 @@
 
 static struct
 {
-    uint16 counter;
-    uint16 cycles;
+    int counter;
     uint8 low, high;
     bool enabled;
 } irq;
 
 
-/* TODO: shouldn't there be some kind of HBlank callback??? */
+static void map_hblank(nes_t *nes)
+{
+    if (irq.enabled && irq.counter)
+    {
+        irq.counter -= MIN(irq.counter, nes->cycles_per_scanline);
+        if (irq.counter == 0)
+            nes6502_irq();
+    }
+}
 
 static void map_write(uint32 address, uint8 value)
 {
@@ -54,20 +61,26 @@ static void map_write(uint32 address, uint8 value)
     case 0x9000:
         switch (reg)
         {
+        case 1:
+            ppu_setmirroring((value & 0x80) ? PPU_MIRROR_HORI : PPU_MIRROR_VERT);
+            break;
+
+        case 3:
+            irq.enabled = value >> 7;
+            nes6502_irq_clear();
+            break;
+
         case 4:
-            irq.enabled = (value & 0x01) ? false : true;
+            irq.counter = (irq.high << 8) | irq.low;
+            nes6502_irq_clear();
             break;
 
         case 5:
             irq.high = value;
-            irq.cycles = (irq.high << 8) | irq.low;
-            irq.counter = (uint8)(irq.cycles / 128);
             break;
 
         case 6:
             irq.low = value;
-            irq.cycles = (irq.high << 8) | irq.low;
-            irq.counter = (uint8)(irq.cycles / 128);
             break;
 
         default:
@@ -85,7 +98,6 @@ static void map_init(rom_t *cart)
     irq.counter = 0;
     irq.enabled = false;
     irq.low = irq.high = 0;
-    irq.cycles = 0;
 }
 
 
@@ -95,7 +107,7 @@ mapintf_t map65_intf =
     .name       = "Irem H-3001",
     .init       = map_init,
     .vblank     = NULL,
-    .hblank     = NULL,
+    .hblank     = map_hblank,
     .get_state  = NULL,
     .set_state  = NULL,
     .mem_read   = {},

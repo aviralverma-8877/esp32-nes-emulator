@@ -28,7 +28,7 @@ static void map_write(uint32 address, uint8 value)
 {
     // SCR0/1 mirroring only used by Fire Hawk
     if ((address & 0xF000) == 0x9000)
-        ppu_setmirroring((value & 4) ? PPU_MIRROR_SCR1 : PPU_MIRROR_SCR0);
+        ppu_setmirroring((value & 0x10) ? PPU_MIRROR_SCR1 : PPU_MIRROR_SCR0);
     else
         mmc_bankrom(16, 0x8000, value);
 }

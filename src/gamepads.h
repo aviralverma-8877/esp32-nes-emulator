@@ -22,6 +22,8 @@ void gamepads_pick(const uint8_t *addr);      // connect to this one when next s
 bool gamepads_picked(const uint8_t *addr);
 void gamepads_remember(const uint8_t *addr);  // saved in NVS
 void gamepads_forget(void);
+void gamepads_raw_toggle(void);              // diagnosis: print raw input reports
+void gamepads_raw_poll(void);
 #ifdef __cplusplus
 }
 #endif

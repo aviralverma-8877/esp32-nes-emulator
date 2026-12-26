@@ -38,9 +38,17 @@ static struct
     int counter, latch;
 } irq;
 
+static bool select_c000;
+static uint8 prg0;
 static uint8 lownybbles[8];
 static uint8 highnybbles[8];
 
+
+static void update_prg0(void)
+{
+    mmc_bankrom(8, select_c000 ? 0xC000 : 0x8000, prg0);
+    mmc_bankrom(8, select_c000 ? 0x8000 : 0xC000, -2);
+}
 
 static void map_write(uint32 address, uint8 value)
 {
@@ -48,7 +56,8 @@ static void map_write(uint32 address, uint8 value)
     {
     case 0x8000:
     case 0x8FFF:
-        mmc_bankrom(8, 0x8000, value);
+        prg0 = value;
+        update_prg0();
         break;
 
     case 0xA000:
@@ -58,7 +67,6 @@ static void map_write(uint32 address, uint8 value)
 
     case 0x9000:
     case 0x9004:
-    case 0x9008:
         switch(value & 3)
         {
             case 0: ppu_setmirroring(PPU_MIRROR_VERT); break;
@@ -66,6 +74,12 @@ static void map_write(uint32 address, uint8 value)
             case 2: ppu_setmirroring(PPU_MIRROR_SCR0); break;
             case 3: ppu_setmirroring(PPU_MIRROR_SCR1); break;
         }
+        break;
+
+    case 0x9008: /* VRC4e */
+    case 0x900C:
+        select_c000 = (value >> 1) & 1;
+        update_prg0();
         break;
 
     case 0xB000: VRC_VBANK(0,value,0); break;
@@ -141,6 +155,8 @@ static void map_init(rom_t *cart)
 {
     irq.enabled = irq.wait_state = 0;
     irq.counter = irq.latch = 0;
+    select_c000 = false;
+    prg0 = 0;
     memset(lownybbles, 0, sizeof(lownybbles));
     memset(highnybbles, 0, sizeof(highnybbles));
 }

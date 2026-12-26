@@ -28,7 +28,7 @@ static mapper_t mapper;
 static rom_t *cart;
 
 /* PRG-ROM/RAM bankswitching */
-void mmc_bankprg(unsigned size, unsigned address, int bank, uint8 *base)
+IRAM_ATTR void mmc_bankprg(unsigned size, unsigned address, int bank, uint8 *base)
 {
    // ASSERT(size == 8 || size == 16 || size == 32);
    int banks = 16;
@@ -74,7 +74,7 @@ void mmc_bankprg(unsigned size, unsigned address, int bank, uint8 *base)
 }
 
 /* CHR-ROM/RAM bankswitching */
-void mmc_bankchr(unsigned size, unsigned address, int bank, uint8 *base)
+IRAM_ATTR void mmc_bankchr(unsigned size, unsigned address, int bank, uint8 *base)
 {
    // ASSERT(size == 1 || size == 2 || size == 4 || size == 8);
    int banks = 128;

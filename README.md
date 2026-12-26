@@ -19,10 +19,10 @@ Target hardware is the original ESP32-WROOM-32-N4 with 4 MB flash and a 320x240 
 1. Prepare a FAT32 microSD card. Make a folder named roms at its root and copy dist/ButtonTest.nes and your own compatible .nes files into it. Insert it in the TFT before boot.
 2. Confirm the connected board and back up any existing firmware or data you need. Flashing replaces the application and partition table. The last 1 MiB of flash is for ROM caching.
 3. Use the browser flasher linked above, or the PlatformIO upload below. In the browser, tick Erase device only the first time: it also erases gamepad pairings.
-4. Hold BOOT to open the menu, then press BOOT on BT gamepads. Put the gamepad in pairing mode (see its manual). When it appears, move to it with A (up) or B (down) and press BOOT to connect. The last four gamepads are remembered and reconnect when turned on. To erase them, choose Forget all gamepads in the menu and press BOOT again within 5 seconds. The board then restarts.
+4. Hold BOOT to open the menu, move to BT gamepads with B and press BOOT. Put the gamepad in pairing mode (see its manual). When it appears, move to it with A (up) or B (down) and press BOOT to connect. The last four gamepads are remembered and reconnect when turned on. To erase them, choose Forget all gamepads in the menu and press BOOT again within 5 seconds. The board then restarts.
 5. Select ButtonTest with the D-pad and press A. Release A for blue and hold it for red. Hold Select and Start for 1.5 seconds to return to the library without rebooting.
 
-The buttons and screens follow esp32-ioptron_smart_eq_controller. A hold is 0.6 seconds.
+The buttons and screens follow esp32-ioptron_smart_eq_controller. A hold is 0.6 seconds, or 0.35 seconds for scrolling. In the library, keep holding to move a whole screen at a time.
 
 | Board button | Library | Menus | Game |
 | --- | --- | --- | --- |
@@ -41,9 +41,11 @@ The buttons and screens follow esp32-ioptron_smart_eq_controller. A hold is 0.6 
 
 Hold a turbo button to press A or B 15 times per second.
 
-The menu has BT gamepads, PC keyboard, Rescan SD card and Forget all gamepads. The pause menu has Resume game, BT gamepads, PC keyboard and Exit to library. While a gamepad is connecting, any button cancels.
+The menu has Search games, BT gamepads, PC keyboard, Order (as on the SD card, or A to Z; the choice is saved), Rescan SD card and Forget all gamepads. Search games lists the games with the typed text anywhere in the title. Type with the D-pad and A, delete with B and choose GO. Show all games, a rescan or a restart ends the search. The pause menu has Resume game, BT gamepads, PC keyboard and Exit to library. While a gamepad is connecting, any button cancels.
 
 Gameplay requires a connected pad. The badge at the top right is green when a gamepad (BT) or the PC keyboard (PC) is connected. A disconnect pauses the game, which resumes when input returns. A game paused by hand stays paused. Gamepads found by scanning connect only when picked in the menu. A gamepad picked while another is connected takes over.
+
+If a gamepad connects but the screen says it is in touch mode, it is imitating a phone touch screen for mobile games and sends no buttons. Turn it off and start it in its Android gamepad mode (see its manual). While a gamepad is connected, the board looks for others only on the BT gamepads screen.
 
 ## Build from the project root
 
@@ -76,6 +78,8 @@ Send these characters in the serial monitor:
 | --- | --- |
 | F | Print emulated (emu) and displayed (lcd) frame rates, worst frame time, late frames, LCD times and presses of A and B (taps) since the last F |
 | U, D, A, B | Up, down, select (BOOT) and back (hold BOOT). In a game, B returns to the library and the others open the pause menu |
+| G | Switch printing of raw gamepad reports on or off, to diagnose a gamepad. Slows games down |
+| R | Switch games between normal colour and 12-bit colour, which is 25% faster to send but shifts shades slightly. Off at start |
 | P | Send a screenshot. tools/tftshot.py decodes it |
 | M | Switch between DMA and polled SPI for comparison |
 
@@ -85,7 +89,7 @@ To publish a new build in the browser flasher, run pio run and python scripts/re
 
 ## Scope
 
-The browser reads .nes files at the SD root and under /roms (two subfolder levels), in directory order. It caches 112 paths at a time. Use trusted, uncompressed iNES 1.0 images up to 1 MiB including header. Trainers, NES 2.0 and extra trailing data are rejected. Mapper support varies. NTSC timing targets 60 emulated and 30 displayed frames per second. The display rate rises to 60 when little of the picture changes and drops to 20 or 15 under sustained load. Actual speed depends on the board and ROM; see Performance. The display uses 320x240 pixels by stretching the 256x240 picture horizontally. No audio output or persistent game saves. Switching cartridges writes changed flash sectors. Returning to the library loses progress.
+The browser reads .nes files at the SD root and under /roms (two subfolder levels), in the order of the card or, with Order: A to Z in the menu, sorted by title. Use trusted, uncompressed iNES 1.0 images up to 1 MiB including header. Trainers, NES 2.0 and extra trailing data are rejected. Mapper support varies. NTSC timing targets 60 emulated and 30 displayed frames per second. The display rate rises to 60 when little of the picture changes and drops to 20 or 15 under sustained load. Actual speed depends on the board and ROM; see Performance. The display uses 320x240 pixels by stretching the 256x240 picture horizontally. No audio output or persistent game saves. Switching cartridges writes changed flash sectors. Returning to the library loses progress.
 
 The emulator uses [Retro-Go Nofrendo](https://github.com/ducalex/retro-go/tree/4ced120669750ca7228fd0414211430c1d923166/retro-core/components/nofrendo). See lib/nofrendo/COPYING, CREDITS and file headers. Local edits stream a single PPU line, skip audio synthesis (NOFRENDO_NO_AUDIO in config.h), keep the common 6502 opcodes in IRAM, protect flash-mapped ROM from writes and fix several mappers. [Bluepad32](https://github.com/ricardoquesada/bluepad32) provides Bluetooth support. BTstack, included in Bluepad32, is free for non-commercial use only. Check component licenses before redistribution.
 

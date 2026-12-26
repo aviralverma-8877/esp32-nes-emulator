@@ -2,6 +2,7 @@
 // so it does not wait for the 31 ms a full picture takes at 40 MHz.
 #include "display.h"
 #include <SPI.h>
+#include <algorithm>
 #include <atomic>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
@@ -13,7 +14,10 @@ constexpr int BAND=4, BANDS=240/BAND, PIXELS=320*BAND, ROW=256;
 constexpr int CS=25, DC=26;
 
 alignas(4) uint16_t chunk[2][PIXELS]; // static DRAM, so DMA can read it
+int chunkBytes=PIXELS*2;
 const uint16_t *colors;
+uint16_t colors12[256];               // the same palette as RGB444
+std::atomic<bool> want12{false};
 uint8_t *ring;
 uint32_t ringRows;                    // power of two
 std::atomic<uint32_t> head{0}, tail{0};
@@ -45,7 +49,7 @@ bool usingDma;
 void waitOne(){
     spi_transaction_t *done;
     if(spi_device_get_trans_result(device,&done,pdMS_TO_TICKS(1000))==ESP_OK) inFlight--;
-    else {dmaReady=dmaOn=usingDma=false;inFlight=0;restoreBus();} // fall back to polling
+    else {dmaReady=dmaOn=usingDma=false;inFlight=0;restoreBus();stale=true;} // fall back to polling, redraw all
 }
 void openRun(int band){
     lcd.setAddrWindow(0,band*BAND,320,240-band*BAND);
@@ -64,14 +68,15 @@ void sendChunk(){
     if(usingDma){
         auto &t=transfers[nextChunk];
         t={};
-        t.length=PIXELS*16;
+        t.length=chunkBytes*8;
         t.tx_buffer=chunk[nextChunk];
         if(spi_device_queue_trans(device,&t,pdMS_TO_TICKS(1000))==ESP_OK) inFlight++;
         nextChunk^=1;
-    } else lcd.writePixels(chunk[nextChunk],PIXELS,true,true);
+    } else lcd.writePixels(chunk[nextChunk],chunkBytes/2,true,true);
 }
 
-void convert(const uint8_t *src,uint16_t *dst){
+// The converters are not inlined, so that their loops get enough registers.
+NOINLINE_ATTR void convert(const uint8_t *src,uint16_t *dst){
     // Expand groups of four native pixels to five, keeping the full scanline.
     auto pal=colors;
     for(auto end=src+BAND*ROW;src!=end;src+=4,dst+=5){
@@ -80,6 +85,29 @@ void convert(const uint8_t *src,uint16_t *dst){
         dst[2]=dst[3]=pal[src[2]];
         dst[4]=pal[src[3]];
     }
+}
+// The same picture with two pixels in three bytes.
+NOINLINE_ATTR void convert12(const uint8_t *src,uint16_t *out){
+    auto pal=colors12;
+    auto dst=(uint8_t *)out;
+    auto put=[&dst](uint32_t a,uint32_t b){
+        a=a<<12|b;
+        dst[0]=a>>16; dst[1]=a>>8; dst[2]=a;
+        dst+=3;
+    };
+    for(auto end=src+BAND*ROW;src!=end;src+=8){
+        put(pal[src[0]],pal[src[1]]);
+        uint32_t c=pal[src[2]];
+        put(c,c);
+        put(pal[src[3]],pal[src[4]]);
+        c=pal[src[6]];
+        put(pal[src[5]],c);
+        put(c,pal[src[7]]);
+    }
+}
+void pixelFormat(int bits){ // between startWrite and endWrite
+    lcd.writeCommand(ST77XX_COLMOD);
+    lcd.spiWrite(bits==12?0x53:0x55);
 }
 uint32_t hashBand(const uint8_t *src){
     auto p=(const uint32_t *)src;
@@ -143,10 +171,10 @@ void run(void *){
     xSemaphoreGive(ready);
 
     static uint32_t shown[BANDS];
-    int band=0, refresh=0;
-    bool open=false, all=false;
+    int band=0, refresh=0, next=0; // next: band that would continue the open run
+    bool open=false, all=false, is12=false;
     uint32_t busy=0, hash=0;
-    int64_t began=0;
+    int64_t began=0, left=0, wired=0; // wired: when the queued chunks will be on the panel
     for(;;){
         uint32_t t=tail.load(std::memory_order_relaxed);
         while(head.load(std::memory_order_acquire)-t<BAND) ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
@@ -156,30 +184,44 @@ void run(void *){
             // Polling keeps core 0 busy, so then share it equally with BTstack.
             vTaskPrioritySet(NULL,usingDma?2:1);
             all=stale.exchange(false);
+            if(want12!=is12){is12=!is12;all=true;}
+            chunkBytes=is12?PIXELS*3/2:PIXELS*2;
             if(!all) raise(gapMax,start-began);
             began=start;
             busy=hash=0;
             refresh=(refresh+1)%BANDS;
+            left=wired=0;
             lcd.startWrite();
+            if(is12) pixelFormat(12);
         }
+        // DMA also runs while this task waits for rows. Count that as LCD time.
+        busy+=std::max<int64_t>(std::min(start,wired)-left,0);
         auto src=ring+(t&(ringRows-1))*ROW;
         uint32_t h=hashBand(src);
         hash=hash*33+h;
         // Send changed bands only, plus one in rotation to heal any mismatch.
         if(all || h!=shown[band] || band==refresh){
             shown[band]=h;
+            // Convert before waiting for the last run to end, so DMA overlaps this work.
+            auto dst=freeChunk();
+            if(is12) convert12(src,dst);
+            else convert(src,dst);
+            if(open && band!=next){closeRun();open=false;}
             if(!open){openRun(band);open=true;}
-            convert(src,freeChunk());
             sendChunk();
+            if(usingDma) wired=std::max(esp_timer_get_time(),wired)+chunkBytes/5; // 40 Mbit/s
+            next=band+1;
             bandsSent++;
-        } else if(open){closeRun();open=false;}
+        }
         bool last=++band==BANDS;
         if(last){
             if(open){closeRun();open=false;}
+            if(is12) pixelFormat(16); // menus and readback use RGB565
             lcd.endWrite();
             band=0;
         }
-        busy+=esp_timer_get_time()-start;
+        left=esp_timer_get_time();
+        busy+=left-start;
         if(last){
             picture=hash;
             lastSend=busy;
@@ -221,6 +263,10 @@ bool displayStart(const uint16_t *palette){
     }
     if(!ring) return false;
     colors=palette;
+    for(int i=0;i<256;i++){ // nearest RGB444
+        int c=__builtin_bswap16(palette[i]);
+        colors12[i]=((c>>11)*15+15)/31<<8|((c>>5&63)*15+31)/63<<4|((c&31)*15+15)/31;
+    }
     stalled=0;
     stale=true;
     displayTakeStats();
@@ -245,6 +291,7 @@ DisplayStats displayTakeStats(){
 }
 bool displayDma(){return dmaOn;}
 bool displayToggleDma(){dmaOn=dmaReady && !dmaOn;return dmaOn;}
+bool displayToggle12(){want12=!want12;return want12;}
 
 uint16_t readPixel(int x,int y){
     lcd.startWrite();

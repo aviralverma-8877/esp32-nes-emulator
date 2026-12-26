@@ -35,7 +35,8 @@ static void map_write(uint32 address, uint8 value)
         switch (reg)
         {
         case 0:
-            mmc_bankrom(8, 0x8000, value);
+            mmc_bankrom(8, 0x8000, value & 0x3F);
+            ppu_setmirroring((value & 0x40) ? PPU_MIRROR_HORI : PPU_MIRROR_VERT);
             break;
 
         case 1:

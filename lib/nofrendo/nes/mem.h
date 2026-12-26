@@ -56,12 +56,13 @@ typedef struct
 
 typedef struct
 {
+   /* Same as pages, but NULL if the page isn't plain memory (unmapped or has a read handler).
+   ** The last entry is always NULL, it catches the CPU running past $FFFF.
+   ** Keep it first: the CPU core reads it for every instruction and offset 0 costs nothing. */
+   const uint8 *fastread[MEM_PAGECOUNT + 1];
+
    // System RAM
    uint8 ram[MEM_RAMSIZE];
-
-   /* Same as pages, but NULL if the page isn't plain memory (unmapped or has a read handler).
-   ** The last entry is always NULL, it catches the CPU running past $FFFF. */
-   const uint8 *fastread[MEM_PAGECOUNT + 1];
 
    /* Memory map */
    uint8 *pages[MEM_PAGECOUNT];

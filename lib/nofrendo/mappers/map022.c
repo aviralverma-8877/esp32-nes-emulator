@@ -24,6 +24,13 @@
 #include "nes/nes.h"
 
 
+static uint8 chr[8];
+
+static void map_init(rom_t *cart)
+{
+    memset(chr, 0, sizeof(chr));
+}
+
 static void map_write(uint32 address, uint8 value)
 {
     int reg = address >> 12;
@@ -53,8 +60,13 @@ static void map_write(uint32 address, uint8 value)
     case 0xD:
     case 0xE:
         {
-            int loc = (((reg - 0xB) << 1) + (address & 1)) << 10;
-            mmc_bankvrom(1, loc, value >> 1);
+            /* A0 selects the bank and A1 its low or high nibble. CHR A10 isn't connected. */
+            int bank = ((reg - 0xB) << 1) + (address & 1);
+            if (address & 2)
+                chr[bank] = (chr[bank] & 0x0F) | (value << 4);
+            else
+                chr[bank] = (chr[bank] & 0xF0) | (value & 0x0F);
+            mmc_bankvrom(1, bank << 10, chr[bank] >> 1);
         }
         break;
 
@@ -68,7 +80,7 @@ mapintf_t map22_intf =
 {
     .number     = 22,
     .name       = "Konami VRC2 A",
-    .init       = NULL,
+    .init       = map_init,
     .vblank     = NULL,
     .hblank     = NULL,
     .get_state  = NULL,

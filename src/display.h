@@ -21,5 +21,6 @@ uint32_t displayHash();
 DisplayStats displayTakeStats();
 bool displayDma();
 bool displayToggleDma();
+bool displayToggle12();                      // RGB444 for games, from the next frame. Off at boot
 uint16_t readPixel(int x,int y);
 void displayShot();                          // print the panel for tools/tftshot.py

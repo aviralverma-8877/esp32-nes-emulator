@@ -3,7 +3,8 @@
 #include <Adafruit_ST7789.h>
 #include <SD.h>
 #include <esp_partition.h>
-#include <dirent.h>
+#include <ff.h>
+#include <nvs.h>
 #include "display.h"
 #include "gamepads.h"
 #include "pace.h"
@@ -22,7 +23,7 @@ extern "C" void pc_setup();
 extern "C" void pc_input(uint16_t);
 extern "C" int pc_read();
 bool pc=false;
-constexpr int pageSize=112;
+constexpr int pageSize=LIST_ROWS; // whole screens, or listPage() would read past the page
 String paths[pageSize];
 int pageStart=0;
 const String &game(int i){return paths[i-pageStart];}
@@ -52,10 +53,15 @@ void resumeGame(){
     heldAtStart=255;
 }
 
+struct {ControllerPtr c; bool picked;} waiting[BP32_MAX_CONTROLLERS];
 void connected(ControllerPtr c) {
+    // Its class and buttons are zero, or left from the last pad, until a report arrives.
+    waiting[c->index()]={c,gamepads_picked(c->getProperties().btaddr)};
+}
+void adopt(ControllerPtr c,bool picked){
+    if(c->getClass()==UNI_CONTROLLER_CLASS_NONE) uiPadTouch();
     if(!c->isGamepad()) return;
     auto info=c->getProperties();
-    bool picked=gamepads_picked(info.btaddr);
     gamepads_remember(info.btaddr);
     for(auto &p:pads) if(!p || p==c){p=c;break;}
     if(pad && !picked) return;
@@ -64,55 +70,305 @@ void connected(ControllerPtr c) {
     uiPadConnected();
 }
 void disconnected(ControllerPtr c) {
+    waiting[c->index()].c=nullptr;
     for(auto &p:pads) if(p==c) p=nullptr;
     if(c!=pad) return;
     pad=nullptr;
     for(auto p:pads) if(p) pad=p; // another connected gamepad takes over
 }
 
-int testIndex=-1;
-void scanDir(const String &path,int depth,int &index,bool initial){
-    DIR *dir=opendir(("/sd"+path).c_str());
-    if(!dir) return;
-    while(initial || index<pageStart+pageSize){
-        dirent *entry=readdir(dir);
-        if(!entry) break;
-        if(entry->d_name[0]=='.') continue;
-        String name=entry->d_name;
-        String full=(path=="/"?String("/"):path+"/")+name;
-        if(entry->d_type==DT_DIR){
-            if(depth>0) scanDir(full,depth-1,index,initial);
-        } else {
-            name.toLowerCase();
-            if(!name.endsWith(".nes")) continue;
-            if(full=="/roms/ButtonTest.nes") testIndex=index;
-            if(index>=pageStart && index<pageStart+pageSize) paths[index-pageStart]=full;
-            if(++index%128==0) delay(1);
+// ---- Game list ----
+// The names stay on the card. A game is kept as the place of its folder entry, in the order
+// shown, so that a page load reads only the entries it shows. This uses FatFs directly:
+// readdir() cannot start in the middle of a folder.
+struct Folder {FFOBJID obj; char *path;};           // path: no final slash, "" for the root
+struct Stretch {DWORD clust,sect,dptr; int folder;}; // the part of a folder in one cluster
+struct Place {uint16_t entry; uint16_t stretch:15, tied:1;}; // entry: counted from the stretch
+// Heap to leave: a very long list must not take what a game needs, nor sorting what Bluetooth needs.
+constexpr size_t LIST_RESERVE=60000, SORT_RESERVE=20000;
+
+template<class T> struct List {
+    T *data;
+    int size,room;
+    bool add(const T &item,size_t borrowed){ // borrowed: heap that will be free again soon
+        if(size==room){
+            int more=room+1024/sizeof(T);
+            if(room*sizeof(T)>=16384 && ESP.getFreeHeap()+borrowed<LIST_RESERVE) return false;
+            T *grown=(T *)realloc(data,more*sizeof(T));
+            if(!grown) return false;
+            data=grown;room=more;
         }
+        data[size++]=item;
+        return true;
     }
-    closedir(dir);
+    void clear(){free(data);data=nullptr;size=room=0;}
+};
+List<Folder> folders;
+List<Stretch> stretches;
+List<Place> games;
+int testIndex=-1;
+String searched;
+bool wantAZ=false, shownAZ=false; // the saved setting, and the order of the list
+
+void clearGames(){
+    for(int i=0;i<folders.size;i++) free(folders.data[i].path);
+    folders.clear();stretches.clear();games.clear();
+    count=selected=pageStart=0;testIndex=-1;
 }
-void loadPage(bool initial=false){
-    pageStart=selected/pageSize*pageSize;
-    int index=0;
-    scanDir("/",0,index,initial);
-    scanDir("/roms",2,index,initial);
-    if(initial) count=index;
-    else if(index<=selected){count=selected=pageStart=0;problem="Rescan SD card";}
+bool isGame(const FILINFO &f){
+    size_t n=strlen(f.fname);
+    return n>4 && f.fname[0]!='.' && !(f.fattrib&AM_DIR) && !strcasecmp(f.fname+n-4,".nes");
 }
-void scan() {
-    count=selected=0; testIndex=-1;
-    if(mounted) SD.end();
-    mounted=SD.begin(SD_CS,SPI,10000000);
-    if(!mounted){problem="SD mount failed";return;}
-    loadPage(true);
-    Serial.printf("Found %d ROMs\n",count);
+bool isWanted(const char *name){ // name: of a game
+    size_t n=strlen(name)-4, m=searched.length(); // without .nes
+    for(size_t i=0;i+m<=n;i++) if(!strncasecmp(name+i,searched.c_str(),m)) return true;
+    return false;
+}
+// Read one folder entry again, continuing as f_readdir() did during the scan.
+bool readGame(const Place &p,FILINFO &f){
+    const Stretch &s=stretches.data[p.stretch];
+    FF_DIR d={};
+    d.obj=folders.data[s.folder].obj;
+    FATFS *fs=d.obj.fs;
+    d.dptr=s.dptr+p.entry*32u;
+    d.clust=s.clust;
+    d.sect=s.sect+d.dptr/fs->ssize-s.dptr/fs->ssize;
+    d.dir=fs->win+d.dptr%fs->ssize;
+    return f_readdir(&d,&f)==FR_OK && isGame(f);
+}
+
+// Stable merge sort of titles, as they are added. Takes heap in small pieces.
+struct Sorter {
+    struct Record {Record *next; int index; char key[1];};
+    struct Chunk {Chunk *next; char data[4000];};
+    Record *bins[24]={}; // bin i is empty or has 2^i sorted records. Higher bins are older
+    Chunk *chunks=nullptr;
+    size_t used=0, bytes=0;
+
+    ~Sorter(){clear();}
+    void clear(){
+        while(chunks){Chunk *c=chunks;chunks=c->next;free(c);}
+        for(auto &b:bins) b=nullptr;
+        used=bytes=0;
+    }
+    static Record *merge(Record *a,Record *b){ // a wins ties
+        Record *first=nullptr,**end=&first;
+        while(a && b){
+            Record *&from=strcmp(b->key,a->key)<0?b:a;
+            *end=from;
+            end=&from->next;
+            from=*end;
+        }
+        *end=a?a:b;
+        return first;
+    }
+    bool add(int index,const char *name,size_t limit){
+        size_t n=std::min(strlen(name)-4,limit); // without .nes
+        size_t need=(offsetof(Record,key)+n+1+alignof(Record)-1)&~(alignof(Record)-1);
+        if(!chunks || used+need>sizeof(chunks->data)){
+            if(ESP.getFreeHeap()<SORT_RESERVE+sizeof(Chunk)) return false;
+            auto c=(Chunk *)malloc(sizeof(Chunk));
+            if(!c) return false;
+            c->next=chunks;chunks=c;
+            used=0;bytes+=sizeof(Chunk);
+        }
+        auto r=(Record *)(chunks->data+used);
+        used+=need;
+        r->next=nullptr;r->index=index;
+        for(size_t i=0;i<n;i++) r->key[i]=name[i]>='A' && name[i]<='Z'?name[i]+32:name[i];
+        r->key[n]=0;
+        int i=0;
+        for(;i<23 && bins[i];i++){r=merge(bins[i],r);bins[i]=nullptr;}
+        bins[i]=merge(bins[i],r);
+        return true;
+    }
+    Record *finish(){
+        Record *all=nullptr;
+        for(auto &b:bins){all=merge(b,all);b=nullptr;}
+        return all;
+    }
+};
+// The scan sorts by the start of each title only, to save heap. Then the games that are
+// still equal are read again and sorted by the whole title.
+constexpr size_t KEY=15;
+bool sortGames(Sorter &sorter){
+    auto sorted=(Place *)malloc((games.size+1)*sizeof(Place));
+    if(!sorted) return false;
+    int n=0;
+    Sorter::Record *last=nullptr;
+    for(auto r=sorter.finish();r;last=r,r=r->next){
+        sorted[n]=games.data[r->index];
+        if(last && strlen(r->key)==KEY && !strcmp(r->key,last->key)){
+            games.data[last->index].tied=games.data[r->index].tied=1;
+            sorted[n-1].tied=sorted[n].tied=1;
+        }
+        n++;
+    }
+    sorter.clear();
+    bool ok=true;
+    FILINFO f;
+    for(int i=0;i<games.size;i++) if(games.data[i].tied){
+        games.data[i].tied=0;
+        ok=ok && readGame(games.data[i],f) && sorter.add(i,f.fname,sizeof(f.fname));
+    }
+    if(!ok){free(sorted);return false;}
+    auto r=sorter.finish(); // these fill the tied positions from the first to the last
+    for(int i=0;i<n;i++) if(sorted[i].tied){sorted[i]=games.data[r->index];r=r->next;}
+    free(games.data);
+    games.data=sorted;games.room=games.size;
+    return true;
+}
+int findPlace(const Place &p){
+    for(int i=0;i<games.size;i++)
+        if(games.data[i].entry==p.entry && games.data[i].stretch==p.stretch) return i;
+    return -1;
+}
+// Lists the card root, then /roms with two levels of subfolders.
+void listGames(){
+    clearGames();
+    FF_DIR dir[3];
+    int folder[3], level=0;
+    String path;
+    FILINFO f;
+    Sorter sorter;
+    Place test={};
+    bool sorting=wantAZ, failed=false, full=false, tested=false;
+    auto open=[&]{
+        folder[level]=-1;
+        FRESULT r=f_opendir(&dir[level],("0:"+(path.length()?path:String("/"))).c_str());
+        if(r!=FR_OK && r!=FR_NO_PATH && r!=FR_NO_FILE) failed=true;
+        if(r!=FR_OK) dir[level].obj.fs=nullptr; // reading it then ends at once
+    };
+    open();
+    while(level>=0 && !full){
+        auto &d=dir[level];
+        Stretch here={d.clust,d.sect,d.dptr,0};
+        FRESULT r=d.obj.fs?f_readdir(&d,&f):FR_OK;
+        if(!d.obj.fs || r!=FR_OK || !f.fname[0]){ // the end of this folder
+            if(r!=FR_OK) failed=true;
+            if(!path.length()){path="/roms";open();}
+            else {path.remove(path.lastIndexOf('/'));level--;}
+            continue;
+        }
+        if(f.fname[0]=='.') continue;
+        if(f.fattrib&AM_DIR){
+            if(path.length() && level<2){path+="/";path+=f.fname;level++;open();}
+            continue;
+        }
+        if(!isGame(f) || !isWanted(f.fname)) continue;
+        if(folder[level]<0){
+            Folder added={d.obj,strdup(path.c_str())};
+            if(!added.path || !folders.add(added,sorter.bytes)){free(added.path);full=true;break;}
+            folder[level]=folders.size-1;
+        }
+        here.folder=folder[level];
+        auto s=stretches.size?&stretches.data[stretches.size-1]:nullptr;
+        if(!s || s->folder!=here.folder || s->clust!=here.clust){
+            if(stretches.size==32767 || !stretches.add(here,sorter.bytes)){full=true;break;}
+            s=&stretches.data[stretches.size-1];
+        }
+        Place p;
+        p.entry=(here.dptr-s->dptr)/32;p.stretch=stretches.size-1;p.tied=0;
+        if(!games.add(p,sorter.bytes)){
+            if(sorting){sorting=false;sorter.clear();} // showing every game matters more
+            if(!games.add(p,0)){full=true;break;}
+        }
+        if(path=="/roms" && !strcmp(f.fname,"ButtonTest.nes")){test=p;tested=true;}
+        if(sorting && !sorter.add(games.size-1,f.fname,KEY)){sorting=false;sorter.clear();}
+    }
+    if(sorting) sorting=sortGames(sorter);
+    shownAZ=sorting;
+    if(wantAZ && !shownAZ) Serial.println("Cannot sort the games. Showing the order on the card");
+    if(full) Serial.println("Too many games. Showing the first ones");
+    if(failed) Serial.println("SD read error during the scan");
+    count=games.size;
+    if(tested) testIndex=findPlace(test);
     problem=count?nullptr:"No .nes on SD";
+}
+void loadPage(){
+    pageStart=selected/pageSize*pageSize;
+    for(auto &p:paths) p=""; // no stale names if the card fails halfway
+    FILINFO f;
+    for(int i=pageStart;i<std::min(count,pageStart+pageSize);i++){
+        const Place &p=games.data[i];
+        if(!readGame(p,f)){count=selected=pageStart=0;problem="Rescan SD card";return;}
+        paths[i-pageStart]=String(folders.data[stretches.data[p.stretch].folder].path)+"/"+f.fname;
+    }
+}
+String cachedRom; // the ROM that the flash is known to hold, or empty
+void scan() {
+    clearGames(); // its places are only valid until the card is unmounted
+    cachedRom="";
+    searched="";
+    shownAZ=wantAZ;
+    if(mounted) SD.end();
+    unsigned start=millis();
+    mounted=SD.begin(SD_CS,SPI,10000000,"/sd",2); // each file slot costs 4 KB
+    if(!mounted){problem="SD mount failed";return;}
+    unsigned opened=millis();
+    listGames();
+    unsigned listed=millis();
+    loadPage();
+    unsigned done=millis();
+    Serial.printf("Found %d ROMs, order=%s, mount=%ums list=%ums page=%ums heap=%u largest=%u\n",count,
+        shownAZ?"AZ":"card",opened-start,listed-opened,done-listed,ESP.getFreeHeap(),ESP.getMaxAllocHeap());
 }
 
 void selectGame(int i){
     selected=i;
     if(selected<pageStart || selected>=pageStart+pageSize) loadPage();
+}
+
+// Where a game's entry is on the card. Its Place differs between a search and the full list.
+struct Spot {DWORD clust,dptr;};
+Spot spotOf(int i){
+    const Place &p=games.data[i];
+    const Stretch &s=stretches.data[p.stretch];
+    return {s.clust,s.dptr+p.entry*32u};
+}
+bool searchGames(const String &text){
+    unsigned start=millis();
+    Spot spot={};
+    bool had=count>0;
+    if(had) spot=spotOf(selected);
+    String name=had?game(selected):String();
+    searched=text;
+    listGames();
+    bool found=count>0;
+    if(!found && searched.length()){searched="";listGames();}
+    if(had) for(int i=0;i<count;i++){ // stay on the same game if it is listed
+        Spot at=spotOf(i);
+        if(at.clust==spot.clust && at.dptr==spot.dptr){selected=i;break;}
+    }
+    loadPage();
+    if(selected && game(selected)!=name){selected=0;loadPage();}
+    Serial.printf("Search '%s': %d in %ums\n",text.c_str(),found?count:0,unsigned(millis()-start));
+    return found;
+}
+bool sortedAZ(){return shownAZ;}
+void loadOrder(){ // before the first scan
+    nvs_handle_t nvs;
+    uint8_t az=0;
+    if(nvs_open("library",NVS_READONLY,&nvs)!=ESP_OK) return;
+    if(nvs_get_u8(nvs,"az",&az)==ESP_OK) wantAZ=az;
+    nvs_close(nvs);
+}
+void setSortedAZ(bool on){
+    nvs_handle_t nvs;
+    if(nvs_open("library",NVS_READWRITE,&nvs)==ESP_OK){
+        if(nvs_set_u8(nvs,"az",on)==ESP_OK) nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    wantAZ=shownAZ=on;
+    if(!count) return; // no card. The next scan sorts
+    String name=game(selected);
+    Place place=games.data[selected];
+    unsigned start=millis();
+    listGames();
+    selected=std::max(findPlace(place),0);
+    loadPage();
+    if(count && game(selected)!=name){selected=0;loadPage();}
+    Serial.printf("Order=%s in %ums\n",shownAZ?"AZ":"card",unsigned(millis()-start));
 }
 
 extern "C" void nes_shutdown(void);
@@ -168,8 +424,47 @@ void printPerf(){
     resetPerf();
 }
 
-// Compare each sector before erasing to avoid rewriting an unchanged cartridge.
+// ---- Flash cache ----
+constexpr size_t SECTOR=sizeof(block), ERASE_BLOCK=65536;
+struct {unsigned erased,written,longest;} load; // sectors, sectors, ms
+
+// Sectors that already match are left alone. That also repairs what a power cut left.
+const char *cacheRom(File &f,const esp_partition_t *part,size_t size){
+    // Erasing 64 KB takes about as long as three or four sectors. Bluetooth stops meanwhile,
+    // and a BLE gamepad is lost after 720 ms, so a slow flash chip goes back to sectors.
+    static bool blocks=true;
+    size_t blank=0; // the flash is erased from the current sector up to here
+    load={};
+    for(size_t pos=0;pos<size;pos+=SECTOR){
+        size_t n=std::min(SECTOR,size-pos);
+        if(f.read(block,n)!=n) return "SD read failed";
+        bool different=pos<blank;
+        for(size_t k=0;k<n && !different;k+=sizeof(cached)){
+            size_t bytes=std::min(sizeof(cached),n-k);
+            if(esp_partition_read(part,pos+k,cached,bytes)!=ESP_OK) return "Flash read failed";
+            different=memcmp(block+k,cached,bytes)!=0;
+        }
+        if(different && pos>=blank){
+            size_t span=SECTOR;
+            if(blocks && pos%ERASE_BLOCK==0 && size-pos>4*SECTOR && part->size-pos>=ERASE_BLOCK) span=ERASE_BLOCK;
+            unsigned start=millis();
+            if(esp_partition_erase_range(part,pos,span)!=ESP_OK) return "Flash write failed";
+            unsigned took=millis()-start;
+            load.longest=std::max(load.longest,took);
+            load.erased+=span/SECTOR;
+            if(span==ERASE_BLOCK && took>300) blocks=false;
+            blank=pos+span;
+        }
+        if(different){
+            if(esp_partition_write(part,pos,block,n)!=ESP_OK) return "Flash write failed";
+            load.written++;
+        }
+        if(pos/SECTOR%4==3 || pos+n==size){uiProgress(100*(pos+n)/size);delay(1);}
+    }
+    return nullptr;
+}
 const char *launch() {
+    unsigned start=millis();
     File f=SD.open(game(selected));
     if(!f) return "Cannot open ROM";
     if(f.read(block,16)!=16 || memcmp(block,"NES\x1a",4) || !block[4])
@@ -180,19 +475,13 @@ const char *launch() {
     auto part=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_ANY,"rom");
     if(!part || size>part->size) return "ROM cache too small";
     uiBusy("Loading game",title(selected).c_str());
-    for(size_t pos=0;pos<size;pos+=sizeof(block)){
-        size_t n=std::min(sizeof(block),size-pos);
-        if(f.read(block,n)!=n) return "SD read failed";
-        bool different=false;
-        for(size_t k=0;k<n;k+=sizeof(cached)){
-            size_t bytes=std::min(sizeof(cached),n-k);
-            if(esp_partition_read(part,pos+k,cached,bytes)!=ESP_OK) return "Flash read failed";
-            if(memcmp(block+k,cached,bytes)){different=true;break;}
-        }
-        if(different && (esp_partition_erase_range(part,pos,sizeof(block))!=ESP_OK ||
-            esp_partition_write(part,pos,block,n)!=ESP_OK)) return "Flash write failed";
-        uiProgress(100*(pos+n)/size);
-        delay(1);
+    load={};
+    bool known=cachedRom==game(selected); // played last, and the card was not changed since
+    if(!known){
+        cachedRom="";
+        const char *error=cacheRom(f,part,size);
+        if(error) return error;
+        cachedRom=game(selected);
     }
     const void *data;
 
@@ -200,6 +489,8 @@ const char *launch() {
         return "Flash mapping failed";
     if(!beginGame(data,size)){spi_flash_munmap(handle);return "Mapper or RAM error";}
     playing=true;
+    Serial.printf("Launch: %u bytes, erased=%u written=%u sectors, longest erase=%ums, total=%ums%s\n",
+        size,load.erased,load.written,load.longest,unsigned(millis()-start),known?", already in flash":"");
     return nullptr;
 }
 
@@ -272,6 +563,7 @@ void setup(){
     buttonsBegin();
     for(int pin:{TFT_CS,TOUCH_CS,SD_CS}) {pinMode(pin,OUTPUT);digitalWrite(pin,HIGH);}
     SPI.begin(18,19,23);
+    loadOrder();
     scan(); // Put the card in SPI mode before sharing the bus with the TFT.
     lcd.init(240,320);
     lcd.setSPISpeed(40000000);
@@ -313,12 +605,14 @@ BtnEvent padEvent(uint8_t keys,uint8_t pressed,uint32_t now){
     if(pressed&2) return EV_BACK;  // B
     if(pressed&4) return EV_MENU;  // Select
     if(pressed&0xf0){
-        since=now+HOLD_MS;
+        since=now+SCROLL_MS;
         return pressed&16?EV_UP:pressed&32?EV_DOWN:pressed&64?EV_PGUP:EV_PGDN;
     }
-    if((keys&0x30) && int32_t(now-since)>=0){
+    if((keys&0xf0) && int32_t(now-since)>=0){
         since=now+REPEAT_MS;
-        return keys&16?EV_UP_REP:EV_DOWN_REP;
+        if(keys&0x30) return keys&16?EV_UP_REP:EV_DOWN_REP;
+        since+=REPEAT_MS;
+        return keys&64?EV_PGUP_REP:EV_PGDN_REP;
     }
     return EV_NONE;
 }
@@ -328,12 +622,17 @@ void loop(){
     static uint8_t last=0;
     static unsigned frame=0;
     BP32.update();
+    for(auto &w:waiting) if(w.c && w.c->hasData()){
+        auto c=w.c;
+        w.c=nullptr;
+        adopt(c,w.picked);
+    }
     int report=pc_read();
     if(pc!=(report>=0)){
         pc=report>=0;
     }
     static bool discovering=true;
-    if(discovering!=(!pc || uiScanning())){
+    if(discovering!=((!pc && !pad) || uiScanning())){
         discovering=!discovering;
         BP32.enableNewBluetoothConnections(discovering);
     }
@@ -345,11 +644,14 @@ void loop(){
         uint8_t value;
         if(Serial.readBytes(&value,1)) pc_input(value);
     }
+    if(cmd=='G') gamepads_raw_toggle();
+    gamepads_raw_poll();
     if(cmd=='F') printPerf();
     if(cmd=='M'){
         displayDrain();
         Serial.printf("LCD DMA=%d\n",displayToggleDma());
     }
+    if(cmd=='R') Serial.printf("LCD 12-bit=%d\n",displayToggle12());
     if(cmd=='P'){displayShot();deadline=0;}
     if(cmd=='V'){
         displayDrain();
@@ -361,7 +663,7 @@ void loop(){
     uint8_t keys=(pad?buttons():0)|(pc?report:0), pressed=keys & ~last;
     if(pressed && Serial.availableForWrite()>=16) Serial.printf("Pad keys %02x\n",keys);
     last=keys;
-    uiEvent(buttonsGet());
+    uiButton(buttonsGet());
     switch(cmd){
         case 'U': uiEvent(EV_UP); break;
         case 'D': uiEvent(EV_DOWN); break;

@@ -15,9 +15,10 @@ enum BtnEvent : uint8_t {
     EV_SEL,     // BOOT released before the hold time
     EV_BACK,    // BOOT held, sent once
     // Only sent by a gamepad or the serial console
-    EV_PGUP, EV_PGDN, EV_MENU
+    EV_PGUP, EV_PGDN, EV_PGUP_REP, EV_PGDN_REP, EV_MENU
 };
-constexpr uint32_t HOLD_MS=600, REPEAT_MS=120;
+constexpr uint32_t HOLD_MS=600;                     // BOOT: back
+constexpr uint32_t SCROLL_MS=350, REPEAT_MS=60;     // up and down: first repeat, then the next ones
 
 void buttonsBegin();
 BtnEvent buttonsGet();  // next queued event, EV_NONE if there is none

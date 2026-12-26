@@ -27,7 +27,7 @@ static input_t ports[2];
 static int strobe = 0;
 
 
-void input_write(uint32 address, uint8 value)
+IRAM_ATTR void input_write(uint32 address, uint8 value)
 {
     value &= 1;
 
@@ -41,7 +41,7 @@ void input_write(uint32 address, uint8 value)
     strobe = value;
 }
 
-uint8 input_read(uint32 address)
+IRAM_ATTR uint8 input_read(uint32 address)
 {
     /* 0x4016 = JOY0, 0x4017 = JOY1 */
     input_t *port = &ports[address & 1];

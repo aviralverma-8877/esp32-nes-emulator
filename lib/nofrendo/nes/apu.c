@@ -76,7 +76,7 @@ static const int dmc_clocks[16] =
 static const int duty_flip[4] = { 2, 4, 8, 12 };
 
 
-void apu_fc_advance(int cycles)
+IRAM_ATTR void apu_fc_advance(int cycles)
 {
    // https://wiki.nesdev.com/w/index.php/APU_Frame_Counter
    const int int_period = 4 * 7457;
@@ -493,6 +493,14 @@ static inline int apu_dmc(void)
 }
 
 
+/* The program acknowledged the frame IRQ, don't deliver it later */
+static void apu_ack_frame_irq(void)
+{
+   if (apu.fc.irq_occurred && !apu.dmc.irq_occurred)
+      nes6502_irq_clear();
+   apu.fc.irq_occurred = false;
+}
+
 void apu_write(uint32 address, uint8 value)
 {
    int chan;
@@ -690,7 +698,7 @@ void apu_write(uint32 address, uint8 value)
    case APU_FRAME_IRQ: /* frame IRQ control */
       apu.fc.state = value;
       apu.fc.cycles = 0; // 3-4 cpu cycles before reset
-      apu.fc.irq_occurred = false;
+      apu_ack_frame_irq();
       break;
 
       /* unused, but they get hit in some mem-clear loops */
@@ -704,7 +712,7 @@ void apu_write(uint32 address, uint8 value)
 }
 
 /* Read from $4000-$4017 */
-uint8 apu_read(uint32 address)
+IRAM_ATTR uint8 apu_read(uint32 address)
 {
    uint8 value;
 
@@ -731,7 +739,7 @@ uint8 apu_read(uint32 address)
 
       if (apu.fc.irq_occurred) {
          value |= 0x40;
-         apu.fc.irq_occurred = false;
+         apu_ack_frame_irq();
       }
 
       break;

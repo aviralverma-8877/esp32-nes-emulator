@@ -16,6 +16,8 @@ struct Pace {
         bool trouble=lateUs>8000 || queuedRows>64;
         if(trouble){
             clean=0;
+            // One full redraw at 60 fps costs one skipped picture, not the interval.
+            if(interval==1 && ++bumps<6){calm=0;return false;}
             if(++strikes>=(interval==1?1:3) && interval<MAX_INTERVAL){
                 if(lowered && age<240) hold=hold*2<3600?hold*2:3600;
                 change(interval+1);
@@ -24,6 +26,7 @@ struct Pace {
             }
         } else {
             strikes=0;
+            if(++calm>=30) bumps=0;
             clean+=since;
             if(clean>=hold){
                 if(interval>1 && fits(interval-1)){change(interval-1);lowered=true;}
@@ -41,10 +44,11 @@ struct Pace {
 private:
     int since=0,strikes=0,clean=0,hold=120,age=0;
     int drawMax=0,skipMax=0,sendMax=0;
+    int bumps=0,calm=0;
     bool lowered=false;
     bool fits(int n) const {
         int budget=n*FRAME_US-1000;
         return sendMax<budget && drawMax+(n-1)*skipMax<budget;
     }
-    void change(int n){interval=n;strikes=clean=age=0;drawMax=skipMax=sendMax=0;}
+    void change(int n){interval=n;strikes=clean=age=bumps=calm=0;drawMax=skipMax=sendMax=0;}
 };

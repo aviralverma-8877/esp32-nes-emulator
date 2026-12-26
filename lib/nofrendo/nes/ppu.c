@@ -79,7 +79,7 @@ void ppu_getcontext(ppu_t *dest)
    MESSAGE_ERROR("%s: Not implemented!\n", __func__);
 }
 
-void ppu_setpage(uint32 page, uint8 *location)
+IRAM_ATTR void ppu_setpage(uint32 page, uint8 *location)
 {
    if (page >= PPU_PAGECOUNT || location == NULL)
    {
@@ -175,7 +175,7 @@ INLINE void ppu_oamdma(uint8 value)
 }
 
 /* Read from $2000-$2007 */
-uint8 ppu_read(uint32 address)
+IRAM_ATTR uint8 ppu_read(uint32 address)
 {
    uint8 value;
 
@@ -242,8 +242,9 @@ uint8 ppu_read(uint32 address)
    return value;
 }
 
-/* Write to $2000-$2007 and $4014 */
-void ppu_write(uint32 address, uint8 value)
+/* Write to $2000-$2007 and $4014. noclone: GCC makes a copy for the constants in ppu_reset, that
+** would take IRAM too. */
+__attribute__((__noinline__, __noclone__)) IRAM_ATTR void ppu_write(uint32 address, uint8 value)
 {
    // Special case for the one $4000 address...
    if (address == PPU_OAMDMA) {
@@ -429,7 +430,7 @@ INLINE void draw_bgtile(uint8 *surface, uint32 pattern, const uint8 *colors)
 ** the two bitplanes A and B (0x00 or 0xFF per pixel):
 **    c0 ^ (A & (c0^c1)) ^ (B & (c0^c2)) ^ (A & B & (c0^c1^c2^c3))
 */
-NOINLINE void build_palettes(void)
+NOINLINE __attribute__((optimize("O2"))) void build_palettes(void)
 {
    for (int i = 0; i < 8; i++)
    {
@@ -457,7 +458,7 @@ INLINE void add_sprite(uint32 *mask, int sprite_num)
    mask[sprite_num >> 5] |= 0x80000000u >> (sprite_num & 31);
 }
 
-NOINLINE void build_sprite_lines(void)
+NOINLINE IRAM_ATTR void build_sprite_lines(void)
 {
    const ppu_obj_t *sprite = (const ppu_obj_t *)ppu.oam;
 
@@ -594,8 +595,8 @@ NOINLINE IRAM_ATTR void draw_oamtile(uint8 *surface, uint32 attrib, uint32 tile_
       right = 4;
    }
 
-   uint32 a0 = planes[(pat1 >> left) & 15], b0 = planes[(pat2 >> left) & 15];
-   uint32 a1 = planes[(pat1 >> right) & 15], b1 = planes[(pat2 >> right) & 15];
+   uint32 a0 = *ELEMENT4(planes, (pat1 >> left) & 15), b0 = *ELEMENT4(planes, (pat2 >> left) & 15);
+   uint32 a1 = *ELEMENT4(planes, (pat1 >> right) & 15), b1 = *ELEMENT4(planes, (pat2 >> right) & 15);
 
    if (attrib & OAMF_BEHIND)
    {
@@ -606,6 +607,45 @@ NOINLINE IRAM_ATTR void draw_oamtile(uint8 *surface, uint32 attrib, uint32 tile_
    {
       draw_obj4(dest + 0, a0, b0, false, colors);
       draw_obj4(dest + 1, a1, b1, false, colors);
+   }
+}
+
+/* &p->table[index] for a table of 4-byte elements. The offset of the table goes in the load
+** instruction, thus only p has to be in a register. */
+#ifdef __XTENSA__
+#define PPU_TABLE(p, table, index) \
+   ((__typeof__(&(p)->table[0]))(ELEMENT4((const uint32 *)(p), (index)) + offsetof(ppu_t, table) / 4))
+#else
+#define PPU_TABLE(p, table, index) (&(p)->table[(index)])
+#endif
+
+/* Draw one tile of the background, or only run the mapper's latch if draw is false */
+INLINE void draw_bgline(const ppu_t *p, pixel4_t *dest, uint32 tile_index, uint32 bg_offset,
+                        uint32 c0, uint32 c1, uint32 c2, uint32 c3, bool draw, const ppu_latchfunc_t latchfunc)
+{
+   /* Handle $FD/$FE magic tile CHR-ROM switching (MMC2/MMC4) */
+   if (latchfunc && (tile_index == 0xFD || tile_index == 0xFE))
+      latchfunc(ppu.bg_base, tile_index);
+
+   if (!draw)
+      return;
+
+   uint32 tile_addr = bg_offset + (tile_index << 4);
+   const uint8 *pattern = *PPU_TABLE(p, page, tile_addr >> PPU_PAGESHIFT) + tile_addr;
+   uint32 pat1 = pattern[0];
+   uint32 pat2 = pattern[8];
+
+   if (pat1 | pat2)
+   {
+      /* Same as mix_colors() with one operation less */
+      uint32 a = *PPU_TABLE(p, planes, pat1 >> 4), b = *PPU_TABLE(p, planes, pat2 >> 4);
+      dest[0] = c0 ^ (a & (c1 ^ (b & c3))) ^ (b & c2);
+      a = *PPU_TABLE(p, planes, pat1 & 15), b = *PPU_TABLE(p, planes, pat2 & 15);
+      dest[1] = c0 ^ (a & (c1 ^ (b & c3))) ^ (b & c2);
+   }
+   else
+   {
+      dest[0] = dest[1] = c0;
    }
 }
 
@@ -620,71 +660,51 @@ INLINE void renderbg(uint8 *vidbuf, bool draw, const ppu_latchfunc_t latchfunc)
       return;
    }
 
-   pixel4_t *dest = (pixel4_t *)(vidbuf - ppu.tile_xofs); /* scroll x */
-   uint32 x_tile = ppu.vaddr & 0x1F;
-   uint32 refresh_vaddr = 0x2000 + (ppu.vaddr & 0x0FE0); /* mask out x tile */
-   uint32 bg_offset = ((ppu.vaddr >> 12) & 7) + ppu.bg_base; /* offset in y tile */
-   uint32 attrib_base = (refresh_vaddr & 0x2C00) + 0x3C0 + (((ppu.vaddr >> 5) & 0x1C) << 1);
-   uint32 attrib_shift = (x_tile & 2) + (((ppu.vaddr >> 5) & 2) << 1);
+   /* The loop reaches every table from this one register. The compiler would load the address of
+   ** each of them instead if it could see that p is constant, and it would run out of registers. */
+   const ppu_t *p = &ppu;
+   __asm__("" : "+r"(p));
+
+   pixel4_t *dest = (pixel4_t *)(vidbuf - p->tile_xofs); /* scroll x */
+   const pixel4_t *end = dest + 66; /* ppu fetches 33 tiles */
+   uint32 x_tile = p->vaddr & 0x1F;
+   uint32 refresh_vaddr = 0x2000 + (p->vaddr & 0x0FE0); /* mask out x tile */
+   uint32 bg_offset = ((p->vaddr >> 12) & 7) + p->bg_base; /* offset in y tile */
+   uint32 attrib_base = (refresh_vaddr & 0x2C00) + 0x3C0 + (((p->vaddr >> 5) & 0x1C) << 1);
+   uint32 attrib_row = ((p->vaddr >> 5) & 2) << 1;
    const uint8 *tiles = &PPU_MEM_READ(refresh_vaddr);
    const uint8 *attribs = &PPU_MEM_READ(attrib_base);
-   uint8 *const *pages = ppu.page;
-   const uint32 *planes = ppu.planes;
-   const uint32 *colors;
-   uint32 c0, c1, c2, c3;
 
-#define LOAD_COLORS() \
-   colors = ppu.colors[(attribs[x_tile >> 2] >> attrib_shift) & 3]; \
-   c0 = colors[0]; c1 = colors[1]; c2 = colors[2]; c3 = colors[3]
-
-   LOAD_COLORS();
-
-   /* ppu fetches 33 tiles */
-   for (const pixel4_t *end = dest + 66; dest != end; dest += 2)
+   /* Two tiles share the same colors. There can be only one on both ends of the line. */
+   while (1)
    {
-      /* Tile number from nametable */
-      uint32 tile_index = tiles[x_tile];
+      uint32 attrib = (attribs[x_tile >> 2] >> (attrib_row + (x_tile & 2))) & 3;
+      const uint32 *colors = PPU_TABLE(p, colors[0], attrib * 4);
+      uint32 c0 = colors[0], c1 = colors[1], c2 = colors[2], c3 = colors[3];
+      const uint8 *tile = tiles + x_tile;
 
-      /* Handle $FD/$FE magic tile CHR-ROM switching (MMC2/MMC4) */
-      if (latchfunc && (tile_index == 0xFD || tile_index == 0xFE))
-         latchfunc(ppu.bg_base, tile_index);
-
-      /* Fetch tile and draw it */
-      if (draw)
+      if (0 == (x_tile & 1))
       {
-         uint32 tile_addr = bg_offset + (tile_index << 4);
-         const uint8 *pattern = pages[tile_addr >> PPU_PAGESHIFT] + tile_addr;
-         uint32 pat1 = pattern[0];
-         uint32 pat2 = pattern[8];
-
-         if (pat1 | pat2)
-         {
-            uint32 a = planes[pat1 >> 4], b = planes[pat2 >> 4];
-            dest[0] = c0 ^ (a & c1) ^ (b & c2) ^ (a & b & c3);
-            a = planes[pat1 & 15], b = planes[pat2 & 15];
-            dest[1] = c0 ^ (a & c1) ^ (b & c2) ^ (a & b & c3);
-         }
-         else
-         {
-            dest[0] = dest[1] = c0;
-         }
+         draw_bgline(p, dest, *tile++, bg_offset, c0, c1, c2, c3, draw, latchfunc);
+         dest += 2;
+         x_tile++;
+         if (dest == end)
+            break;
       }
 
+      draw_bgline(p, dest, *tile, bg_offset, c0, c1, c2, c3, draw, latchfunc);
+      dest += 2;
       x_tile++;
+      if (dest == end)
+         break;
 
-      if (0 == (x_tile & 1))     /* check every 2 tiles */
+      if (32 == x_tile)       /* check every 32 tiles */
       {
-         if (32 == x_tile)       /* check every 32 tiles */
-         {
-            x_tile = 0;
-            refresh_vaddr ^= (1 << 10); /* switch nametable */
-            attrib_base ^= (1 << 10);
-            tiles = &PPU_MEM_READ(refresh_vaddr);
-            attribs = &PPU_MEM_READ(attrib_base);
-         }
-
-         attrib_shift ^= 2;
-         LOAD_COLORS();
+         x_tile = 0;
+         refresh_vaddr ^= (1 << 10); /* switch nametable */
+         attrib_base ^= (1 << 10);
+         tiles = &PPU_MEM_READ(refresh_vaddr);
+         attribs = &PPU_MEM_READ(attrib_base);
       }
    }
 
@@ -778,7 +798,7 @@ INLINE void ppu_renderoam(uint8 *vidbuf, int scanline, bool draw)
       memcpy(vidbuf, savecol, 8);
 }
 
-bool ppu_enabled(void)
+IRAM_ATTR bool ppu_enabled(void)
 {
    return (ppu.bg_on || ppu.obj_on);
 }

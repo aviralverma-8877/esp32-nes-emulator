@@ -26,6 +26,17 @@
 /* internal CPU context */
 static nes6502_t cpu;
 
+static __attribute__((noinline)) IRAM_ATTR void putbyte_rmw(uint32 address, uint8 value)
+{
+   if (address >= 0x8000)
+   {
+      mem_putbyte(address, mem_getbyte(address)); /* ROM still holds the old value */
+      if (nes_getptr()->mapper->number == 1)
+         return; /* MMC1 ignores the second of two consecutive writes */
+   }
+   mem_putbyte(address, value);
+}
+
 /*
 ** Performance notes (ESP32):
 **  - The Arduino/IDF build uses -fno-jump-tables, which turns a 256-way switch into a tree of
@@ -69,12 +80,17 @@ static nes6502_t cpu;
 /* Pages in fastread are plain memory, everything else (I/O, unmapped) goes through mem_getbyte */
 #define readbyte(a) ({ \
    uint32 _a = (a); \
-   const uint8 *_p = nes_mem.fastread[_a >> MEM_PAGESHIFT]; \
+   const uint8 *_p = *ELEMENT4(nes_mem.fastread, _a >> MEM_PAGESHIFT); \
    _p ? _p[_a] : mem_getbyte(_a); \
 })
 #define writebyte(a, v) { \
    uint32 _a = (a); uint8 _v = (v); \
    if (_a < 0x2000) nes_mem.ram[_a & 0x7FF] = _v; else mem_putbyte(_a, _v); \
+}
+/* Read-modify-write instructions write the old value first, then the new one */
+#define writebyte_rmw(a, v) { \
+   uint32 _a = (a); uint8 _v = (v); \
+   if (_a < 0x2000) nes_mem.ram[_a & 0x7FF] = _v; else putbyte_rmw(_a, _v); \
 }
 #define readword(a) mem_getword(a)
 
@@ -939,7 +955,7 @@ void nes6502_getcontext(nes6502_t *context)
 }
 
 /* get number of elapsed cycles */
-uint32 nes6502_getcycles()
+IRAM_ATTR uint32 nes6502_getcycles()
 {
    return cpu.total_cycles;
 }
@@ -980,35 +996,35 @@ static __attribute__((noinline)) long execute_rare(const uint8 *ip, long remaini
       OPCODE(0x00, 2, BRK());                                 /* BRK */
       OPCODE(0x01, 2, ORA(6, INDIR_X_BYTE));                  /* ORA ($nn,X) */
       OPCODE(0x08, 1, PHP());                                 /* PHP */
-      OPCODE(0x0E, 3, ASL(6, ABSOLUTE, writebyte, addr));     /* ASL $nnnn */
+      OPCODE(0x0E, 3, ASL(6, ABSOLUTE, writebyte_rmw, addr));     /* ASL $nnnn */
       OPCODE(0x11, 2, ORA(5, INDIR_Y_BYTE_READ));             /* ORA ($nn),Y */
       OPCODE(0x16, 2, ASL(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* ASL $nn,X */
       OPCODE(0x19, 3, ORA(4, ABS_IND_Y_BYTE_READ));           /* ORA $nnnn,Y */
       OPCODE(0x1D, 3, ORA(4, ABS_IND_X_BYTE_READ));           /* ORA $nnnn,X */
-      OPCODE(0x1E, 3, ASL(7, ABS_IND_X, writebyte, addr));    /* ASL $nnnn,X */
+      OPCODE(0x1E, 3, ASL(7, ABS_IND_X, writebyte_rmw, addr));    /* ASL $nnnn,X */
       OPCODE(0x21, 2, AND(6, INDIR_X_BYTE));                  /* AND ($nn,X) */
       OPCODE(0x28, 1, PLP());                                 /* PLP */
-      OPCODE(0x2E, 3, ROL(6, ABSOLUTE, writebyte, addr));     /* ROL $nnnn */
+      OPCODE(0x2E, 3, ROL(6, ABSOLUTE, writebyte_rmw, addr));     /* ROL $nnnn */
       OPCODE(0x31, 2, AND(5, INDIR_Y_BYTE_READ));             /* AND ($nn),Y */
       OPCODE(0x36, 2, ROL(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* ROL $nn,X */
       OPCODE(0x39, 3, AND(4, ABS_IND_Y_BYTE_READ));           /* AND $nnnn,Y */
       OPCODE(0x3D, 3, AND(4, ABS_IND_X_BYTE_READ));           /* AND $nnnn,X */
-      OPCODE(0x3E, 3, ROL(7, ABS_IND_X, writebyte, addr));    /* ROL $nnnn,X */
+      OPCODE(0x3E, 3, ROL(7, ABS_IND_X, writebyte_rmw, addr));    /* ROL $nnnn,X */
       OPCODE(0x40, 1, RTI());                                 /* RTI */
       OPCODE(0x41, 2, EOR(6, INDIR_X_BYTE));                  /* EOR ($nn,X) */
-      OPCODE(0x4E, 3, LSR(6, ABSOLUTE, writebyte, addr));     /* LSR $nnnn */
+      OPCODE(0x4E, 3, LSR(6, ABSOLUTE, writebyte_rmw, addr));     /* LSR $nnnn */
       OPCODE(0x51, 2, EOR(5, INDIR_Y_BYTE_READ));             /* EOR ($nn),Y */
       OPCODE(0x56, 2, LSR(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* LSR $nn,X */
       OPCODE(0x58, 1, CLI());                                 /* CLI */
       OPCODE(0x59, 3, EOR(4, ABS_IND_Y_BYTE_READ));           /* EOR $nnnn,Y */
       OPCODE(0x5D, 3, EOR(4, ABS_IND_X_BYTE_READ));           /* EOR $nnnn,X */
-      OPCODE(0x5E, 3, LSR(7, ABS_IND_X, writebyte, addr));    /* LSR $nnnn,X */
+      OPCODE(0x5E, 3, LSR(7, ABS_IND_X, writebyte_rmw, addr));    /* LSR $nnnn,X */
       OPCODE(0x61, 2, ADC(6, INDIR_X_BYTE));                  /* ADC ($nn,X) */
       OPCODE(0x6C, 3, JMP_INDIRECT());                        /* JMP ($nnnn) */
-      OPCODE(0x6E, 3, ROR(6, ABSOLUTE, writebyte, addr));     /* ROR $nnnn */
+      OPCODE(0x6E, 3, ROR(6, ABSOLUTE, writebyte_rmw, addr));     /* ROR $nnnn */
       OPCODE(0x71, 2, ADC(5, INDIR_Y_BYTE_READ));             /* ADC ($nn),Y */
       OPCODE(0x76, 2, ROR(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* ROR $nn,X */
-      OPCODE(0x7E, 3, ROR(7, ABS_IND_X, writebyte, addr));    /* ROR $nnnn,X */
+      OPCODE(0x7E, 3, ROR(7, ABS_IND_X, writebyte_rmw, addr));    /* ROR $nnnn,X */
       OPCODE(0x81, 2, STA(6, INDIR_X_ADDR, writebyte, addr)); /* STA ($nn,X) */
       OPCODE(0x96, 2, STX(4, ZP_IND_Y_ADDR, ZP_WRITEBYTE, baddr));/* STX $nn,Y */
       OPCODE(0x9A, 1, TXS());                                 /* TXS */
@@ -1022,71 +1038,71 @@ static __attribute__((noinline)) long execute_rare(const uint8 *ip, long remaini
       OPCODE(0xD8, 1, CLD());                                 /* CLD */
       OPCODE(0xD9, 3, CMP(4, ABS_IND_Y_BYTE_READ));           /* CMP $nnnn,Y */
       OPCODE(0xDD, 3, CMP(4, ABS_IND_X_BYTE_READ));           /* CMP $nnnn,X */
-      OPCODE(0xDE, 3, DEC(7, ABS_IND_X, writebyte, addr));    /* DEC $nnnn,X */
+      OPCODE(0xDE, 3, DEC(7, ABS_IND_X, writebyte_rmw, addr));    /* DEC $nnnn,X */
       OPCODE(0xE1, 2, SBC(6, INDIR_X_BYTE));                  /* SBC ($nn,X) */
       OPCODE(0xEC, 3, CPX(4, ABSOLUTE_BYTE));                 /* CPX $nnnn */
       OPCODE(0xF1, 2, SBC(5, INDIR_Y_BYTE_READ));             /* SBC ($nn),Y */
       OPCODE(0xF8, 1, SED());                                 /* SED */
       OPCODE(0xFD, 3, SBC(4, ABS_IND_X_BYTE_READ));           /* SBC $nnnn,X */
-      OPCODE(0xFE, 3, INC(7, ABS_IND_X, writebyte, addr));    /* INC $nnnn,X */
+      OPCODE(0xFE, 3, INC(7, ABS_IND_X, writebyte_rmw, addr));    /* INC $nnnn,X */
 
       /* Undocumented */
       OPCODE(0x02, 1, JAM());                                 /* JAM */
-      OPCODE(0x03, 2, SLO(8, INDIR_X, writebyte, addr));      /* SLO ($nn,X) */
+      OPCODE(0x03, 2, SLO(8, INDIR_X, writebyte_rmw, addr));      /* SLO ($nn,X) */
       OPCODE(0x04, 2, DOP(3));                                /* NOP $nn */
       OPCODE(0x07, 2, SLO(5, ZERO_PAGE, ZP_WRITEBYTE, baddr));/* SLO $nn */
       OPCODE(0x0B, 2, ANC(2, IMMEDIATE_BYTE));                /* ANC #$nn */
       OPCODE(0x0C, 3, TOP());                                 /* NOP $nnnn */
-      OPCODE(0x0F, 3, SLO(6, ABSOLUTE, writebyte, addr));     /* SLO $nnnn */
+      OPCODE(0x0F, 3, SLO(6, ABSOLUTE, writebyte_rmw, addr));     /* SLO $nnnn */
       OPCODE(0x12, 1, JAM());                                 /* JAM */
-      OPCODE(0x13, 2, SLO(8, INDIR_Y, writebyte, addr));      /* SLO ($nn),Y */
+      OPCODE(0x13, 2, SLO(8, INDIR_Y, writebyte_rmw, addr));      /* SLO ($nn),Y */
       OPCODE(0x14, 2, DOP(4));                                /* NOP $nn,X */
       OPCODE(0x17, 2, SLO(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* SLO $nn,X */
       OPCODE(0x1A, 1, NOP());                                 /* NOP */
-      OPCODE(0x1B, 3, SLO(7, ABS_IND_Y, writebyte, addr));    /* SLO $nnnn,Y */
+      OPCODE(0x1B, 3, SLO(7, ABS_IND_Y, writebyte_rmw, addr));    /* SLO $nnnn,Y */
       OPCODE(0x1C, 3, TOP());                                 /* NOP $nnnn,X */
-      OPCODE(0x1F, 3, SLO(7, ABS_IND_X, writebyte, addr));    /* SLO $nnnn,X */
+      OPCODE(0x1F, 3, SLO(7, ABS_IND_X, writebyte_rmw, addr));    /* SLO $nnnn,X */
       OPCODE(0x22, 1, JAM());                                 /* JAM */
-      OPCODE(0x23, 2, RLA(8, INDIR_X, writebyte, addr));      /* RLA ($nn,X) */
+      OPCODE(0x23, 2, RLA(8, INDIR_X, writebyte_rmw, addr));      /* RLA ($nn,X) */
       OPCODE(0x27, 2, RLA(5, ZERO_PAGE, ZP_WRITEBYTE, baddr));/* RLA $nn */
       OPCODE(0x2B, 2, ANC(2, IMMEDIATE_BYTE));                /* ANC #$nn */
-      OPCODE(0x2F, 3, RLA(6, ABSOLUTE, writebyte, addr));     /* RLA $nnnn */
+      OPCODE(0x2F, 3, RLA(6, ABSOLUTE, writebyte_rmw, addr));     /* RLA $nnnn */
       OPCODE(0x32, 1, JAM());                                 /* JAM */
-      OPCODE(0x33, 2, RLA(8, INDIR_Y, writebyte, addr));      /* RLA ($nn),Y */
+      OPCODE(0x33, 2, RLA(8, INDIR_Y, writebyte_rmw, addr));      /* RLA ($nn),Y */
       OPCODE(0x34, 2, DOP(4));                                /* NOP */
       OPCODE(0x37, 2, RLA(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* RLA $nn,X */
       OPCODE(0x3A, 1, NOP());                                 /* NOP */
-      OPCODE(0x3B, 3, RLA(7, ABS_IND_Y, writebyte, addr));    /* RLA $nnnn,Y */
+      OPCODE(0x3B, 3, RLA(7, ABS_IND_Y, writebyte_rmw, addr));    /* RLA $nnnn,Y */
       OPCODE(0x3C, 3, TOP());                                 /* NOP $nnnn,X */
-      OPCODE(0x3F, 3, RLA(7, ABS_IND_X, writebyte, addr));    /* RLA $nnnn,X */
+      OPCODE(0x3F, 3, RLA(7, ABS_IND_X, writebyte_rmw, addr));    /* RLA $nnnn,X */
       OPCODE(0x42, 1, JAM());                                 /* JAM */
-      OPCODE(0x43, 2, SRE(8, INDIR_X, writebyte, addr));      /* SRE ($nn,X) */
+      OPCODE(0x43, 2, SRE(8, INDIR_X, writebyte_rmw, addr));      /* SRE ($nn,X) */
       OPCODE(0x44, 2, DOP(3));                                /* NOP $nn */
       OPCODE(0x47, 2, SRE(5, ZERO_PAGE, ZP_WRITEBYTE, baddr));/* SRE $nn */
       OPCODE(0x4B, 2, ASR(2, IMMEDIATE_BYTE));                /* ASR #$nn */
-      OPCODE(0x4F, 3, SRE(6, ABSOLUTE, writebyte, addr));     /* SRE $nnnn */
+      OPCODE(0x4F, 3, SRE(6, ABSOLUTE, writebyte_rmw, addr));     /* SRE $nnnn */
       OPCODE(0x52, 1, JAM());                                 /* JAM */
-      OPCODE(0x53, 2, SRE(8, INDIR_Y, writebyte, addr));      /* SRE ($nn),Y */
+      OPCODE(0x53, 2, SRE(8, INDIR_Y, writebyte_rmw, addr));      /* SRE ($nn),Y */
       OPCODE(0x54, 2, DOP(4));                                /* NOP $nn,X */
       OPCODE(0x57, 2, SRE(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* SRE $nn,X */
       OPCODE(0x5A, 1, NOP());                                 /* NOP */
-      OPCODE(0x5B, 3, SRE(7, ABS_IND_Y, writebyte, addr));    /* SRE $nnnn,Y */
+      OPCODE(0x5B, 3, SRE(7, ABS_IND_Y, writebyte_rmw, addr));    /* SRE $nnnn,Y */
       OPCODE(0x5C, 3, TOP());                                 /* NOP $nnnn,X */
-      OPCODE(0x5F, 3, SRE(7, ABS_IND_X, writebyte, addr));    /* SRE $nnnn,X */
+      OPCODE(0x5F, 3, SRE(7, ABS_IND_X, writebyte_rmw, addr));    /* SRE $nnnn,X */
       OPCODE(0x62, 1, JAM());                                 /* JAM */
-      OPCODE(0x63, 2, RRA(8, INDIR_X, writebyte, addr));      /* RRA ($nn,X) */
+      OPCODE(0x63, 2, RRA(8, INDIR_X, writebyte_rmw, addr));      /* RRA ($nn,X) */
       OPCODE(0x64, 2, DOP(3));                                /* NOP $nn */
       OPCODE(0x67, 2, RRA(5, ZERO_PAGE, ZP_WRITEBYTE, baddr));/* RRA $nn */
       OPCODE(0x6B, 2, ARR(2, IMMEDIATE_BYTE));                /* ARR #$nn */
-      OPCODE(0x6F, 3, RRA(6, ABSOLUTE, writebyte, addr));     /* RRA $nnnn */
+      OPCODE(0x6F, 3, RRA(6, ABSOLUTE, writebyte_rmw, addr));     /* RRA $nnnn */
       OPCODE(0x72, 1, JAM());                                 /* JAM */
-      OPCODE(0x73, 2, RRA(8, INDIR_Y, writebyte, addr));      /* RRA ($nn),Y */
+      OPCODE(0x73, 2, RRA(8, INDIR_Y, writebyte_rmw, addr));      /* RRA ($nn),Y */
       OPCODE(0x74, 2, DOP(4));                                /* NOP $nn,X */
       OPCODE(0x77, 2, RRA(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* RRA $nn,X */
       OPCODE(0x7A, 1, NOP());                                 /* NOP */
-      OPCODE(0x7B, 3, RRA(7, ABS_IND_Y, writebyte, addr));    /* RRA $nnnn,Y */
+      OPCODE(0x7B, 3, RRA(7, ABS_IND_Y, writebyte_rmw, addr));    /* RRA $nnnn,Y */
       OPCODE(0x7C, 3, TOP());                                 /* NOP $nnnn,X */
-      OPCODE(0x7F, 3, RRA(7, ABS_IND_X, writebyte, addr));    /* RRA $nnnn,X */
+      OPCODE(0x7F, 3, RRA(7, ABS_IND_X, writebyte_rmw, addr));    /* RRA $nnnn,X */
       OPCODE(0x80, 2, DOP(2));                                /* NOP #$nn */
       OPCODE(0x82, 2, DOP(2));                                /* NOP #$nn */
       OPCODE(0x83, 2, SAX(6, INDIR_X_ADDR, writebyte, addr)); /* SAX ($nn,X) */
@@ -1111,31 +1127,31 @@ static __attribute__((noinline)) long execute_rare(const uint8 *ip, long remaini
       OPCODE(0xBB, 3, LAS(4, ABS_IND_Y_BYTE_READ));           /* LAS $nnnn,Y */
       OPCODE(0xBF, 3, LAX(4, ABS_IND_Y_BYTE_READ));           /* LAX $nnnn,Y */
       OPCODE(0xC2, 2, DOP(2));                                /* NOP #$nn */
-      OPCODE(0xC3, 2, DCP(8, INDIR_X, writebyte, addr));      /* DCP ($nn,X) */
+      OPCODE(0xC3, 2, DCP(8, INDIR_X, writebyte_rmw, addr));      /* DCP ($nn,X) */
       OPCODE(0xC7, 2, DCP(5, ZERO_PAGE, ZP_WRITEBYTE, baddr));/* DCP $nn */
       OPCODE(0xCB, 2, SBX(2, IMMEDIATE_BYTE));                /* SBX #$nn */
-      OPCODE(0xCF, 3, DCP(6, ABSOLUTE, writebyte, addr));     /* DCP $nnnn */
+      OPCODE(0xCF, 3, DCP(6, ABSOLUTE, writebyte_rmw, addr));     /* DCP $nnnn */
       OPCODE(0xD2, 1, JAM());                                 /* JAM */
-      OPCODE(0xD3, 2, DCP(8, INDIR_Y, writebyte, addr));      /* DCP ($nn),Y */
+      OPCODE(0xD3, 2, DCP(8, INDIR_Y, writebyte_rmw, addr));      /* DCP ($nn),Y */
       OPCODE(0xD4, 2, DOP(4));                                /* NOP $nn,X */
       OPCODE(0xD7, 2, DCP(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* DCP $nn,X */
       OPCODE(0xDA, 1, NOP());                                 /* NOP */
-      OPCODE(0xDB, 3, DCP(7, ABS_IND_Y, writebyte, addr));    /* DCP $nnnn,Y */
+      OPCODE(0xDB, 3, DCP(7, ABS_IND_Y, writebyte_rmw, addr));    /* DCP $nnnn,Y */
       OPCODE(0xDC, 3, TOP());                                 /* NOP $nnnn,X */
-      OPCODE(0xDF, 3, DCP(7, ABS_IND_X, writebyte, addr));    /* DCP $nnnn,X */
+      OPCODE(0xDF, 3, DCP(7, ABS_IND_X, writebyte_rmw, addr));    /* DCP $nnnn,X */
       OPCODE(0xE2, 2, DOP(2));                                /* NOP #$nn */
-      OPCODE(0xE3, 2, ISB(8, INDIR_X, writebyte, addr));      /* ISB ($nn,X) */
+      OPCODE(0xE3, 2, ISB(8, INDIR_X, writebyte_rmw, addr));      /* ISB ($nn,X) */
       OPCODE(0xE7, 2, ISB(5, ZERO_PAGE, ZP_WRITEBYTE, baddr));/* ISB $nn */
       OPCODE(0xEB, 2, SBC(2, IMMEDIATE_BYTE));                /* USBC #$nn */
-      OPCODE(0xEF, 3, ISB(6, ABSOLUTE, writebyte, addr));     /* ISB $nnnn */
+      OPCODE(0xEF, 3, ISB(6, ABSOLUTE, writebyte_rmw, addr));     /* ISB $nnnn */
       OPCODE(0xF2, 1, JAM());                                 /* JAM */
-      OPCODE(0xF3, 2, ISB(8, INDIR_Y, writebyte, addr));      /* ISB ($nn),Y */
+      OPCODE(0xF3, 2, ISB(8, INDIR_Y, writebyte_rmw, addr));      /* ISB ($nn),Y */
       OPCODE(0xF4, 2, DOP(4));                                /* NOP ($nn,X) */
       OPCODE(0xF7, 2, ISB(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* ISB $nn,X */
       OPCODE(0xFA, 1, NOP());                                 /* NOP */
-      OPCODE(0xFB, 3, ISB(7, ABS_IND_Y, writebyte, addr));    /* ISB $nnnn,Y */
+      OPCODE(0xFB, 3, ISB(7, ABS_IND_Y, writebyte_rmw, addr));    /* ISB $nnnn,Y */
       OPCODE(0xFC, 3, TOP());                                 /* NOP $nnnn,X */
-      OPCODE(0xFF, 3, ISB(7, ABS_IND_X, writebyte, addr));    /* ISB $nnnn,X */
+      OPCODE(0xFF, 3, ISB(7, ABS_IND_X, writebyte_rmw, addr));    /* ISB $nnnn,X */
    }
 
    goto done;
@@ -1235,21 +1251,27 @@ IRAM_ATTR EXECUTE_ATTR int nes6502_execute(int cycles)
 
 next:
    /* Continue until we run out of cycles */
-   if (remaining_cycles <= 0)
+   if (__builtin_expect(remaining_cycles <= 0, 0))
       goto done;
 
    /* Fetch and execute instruction.
    ** PC might have run past $FFFF, fastread has a guard entry for that. */
-   ip = nes_mem.fastread[PC >> MEM_PAGESHIFT];
-   if (!ip || (PC & MEM_PAGEMASK) > MEM_PAGESIZE - 3)
-   {
-      PC &= 0xFFFF;
-      ip = fetch_slow(PC);
-   }
-   else
-      ip += PC;
+   __asm__("" : "+r"(PC)); /* or GCC adds copies of this block to save the shift, and jumps to them */
+   ip = *ELEMENT4(nes_mem.fastread, PC >> MEM_PAGESHIFT);
+   if (__builtin_expect((PC & MEM_PAGEMASK) > MEM_PAGESIZE - 3, 0))
+      goto slow_fetch;
+   __asm__("" : "+r"(ip)); /* or GCC turns the test into a value and then tests that */
+   if (!ip)
+      goto slow_fetch;
+   ip += PC;
 
-   goto *opcode_table[*ip];
+dispatch:
+   goto **ELEMENT4(opcode_table, *ip);
+
+slow_fetch:
+   PC &= 0xFFFF;
+   ip = fetch_slow(PC);
+   goto dispatch;
 
       OPCODE(0x05, 2, ORA(3, ZERO_PAGE_BYTE));                /* ORA $nn */
       OPCODE(0x06, 2, ASL(5, ZERO_PAGE, ZP_WRITEBYTE, baddr));/* ASL $nn */
@@ -1333,7 +1355,7 @@ next:
       OPCODE(0xC9, 2, CMP(2, IMMEDIATE_BYTE));                /* CMP #$nn */
       OPCODE(0xCA, 1, DEX());                                 /* DEX */
       OPCODE(0xCD, 3, CMP(4, ABSOLUTE_BYTE));                 /* CMP $nnnn */
-      OPCODE(0xCE, 3, DEC(6, ABSOLUTE, writebyte, addr));     /* DEC $nnnn */
+      OPCODE(0xCE, 3, DEC(6, ABSOLUTE, writebyte_rmw, addr));     /* DEC $nnnn */
       OPCODE(0xD0, 2, BNE());                                 /* BNE $nnnn */
       OPCODE(0xD5, 2, CMP(4, ZP_IND_X_BYTE));                 /* CMP $nn,X */
       OPCODE(0xD6, 2, DEC(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* DEC $nn,X */
@@ -1345,7 +1367,7 @@ next:
       OPCODE(0xE9, 2, SBC_HOT(2, IMMEDIATE_BYTE));                /* SBC #$nn */
       OPCODE(0xEA, 1, NOP());                                 /* NOP */
       OPCODE(0xED, 3, SBC_HOT(4, ABSOLUTE_BYTE));                 /* SBC $nnnn */
-      OPCODE(0xEE, 3, INC(6, ABSOLUTE, writebyte, addr));     /* INC $nnnn */
+      OPCODE(0xEE, 3, INC(6, ABSOLUTE, writebyte_rmw, addr));     /* INC $nnnn */
       OPCODE(0xF0, 2, BEQ());                                 /* BEQ $nnnn */
       OPCODE(0xF5, 2, SBC_HOT(4, ZP_IND_X_BYTE));                 /* SBC $nn,X */
       OPCODE(0xF6, 2, INC(6, ZP_IND_X, ZP_WRITEBYTE, baddr)); /* INC $nn,X */
@@ -1361,7 +1383,9 @@ add_with_carry:
 
 take_branch:
    ADD_CYCLES(3);
-   temp = PC + (int8) OPERAND_BYTE();
+   temp = (int8) OPERAND_BYTE();
+   addr = temp + 4; /* 0 or 1 for a loop of 2 bytes and the branch */
+   temp += PC;
    if ((temp ^ PC) & 0x100)
       ADD_CYCLES(1);
    PC = temp & 0xFFFF;
@@ -1370,7 +1394,7 @@ take_branch:
    ** Memory can't change until we return, thus if A and the flags already are what LDA would
    ** produce then each iteration is a no-op. Skip them, but let the last one run normally so
    ** that we stop on the exact same instruction and cycle. */
-   if ((OPERAND_BYTE() & 0xFE) == 0xFC && remaining_cycles > 0)
+   if (addr < 2 && remaining_cycles > 0)
       goto check_idle;
    goto next;
 
@@ -1425,7 +1449,7 @@ done:
 }
 
 /* Non-maskable interrupt */
-void nes6502_nmi(void)
+IRAM_ATTR void nes6502_nmi(void)
 {
    if (cpu.jammed)
       return;
@@ -1438,7 +1462,7 @@ void nes6502_nmi(void)
 }
 
 /* Interrupt request */
-void nes6502_irq(void)
+IRAM_ATTR void nes6502_irq(void)
 {
    if (cpu.jammed)
       return;
@@ -1464,7 +1488,7 @@ void nes6502_irq_clear(void)
 }
 
 /* Set dead cycle period */
-void nes6502_burn(int cycles)
+IRAM_ATTR void nes6502_burn(int cycles)
 {
    cpu.burn_cycles += cycles;
 }

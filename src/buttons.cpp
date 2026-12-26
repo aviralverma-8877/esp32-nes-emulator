@@ -44,7 +44,7 @@ void sample(void *){
         }
         any|=b.down;
         if(b.ignore || !b.down) continue;
-        if(!b.held && now-b.downMs>=HOLD_MS){
+        if(!b.held && now-b.downMs>=(i==SEL?HOLD_MS:SCROLL_MS)){
             b.held=true;b.repeatMs=now;
             if(i==SEL) post(EV_BACK); else postRepeat(i);
         } else if(b.held && i!=SEL && now-b.repeatMs>=REPEAT_MS){
@@ -68,6 +68,7 @@ void buttonsBegin(){
     esp_timer_create_args_t args={};
     args.callback=sample;
     args.name="buttons";
+    args.skip_unhandled_events=true; // samples replayed after a flash write would defeat the debounce
     esp_timer_handle_t timer;
     if(!events || esp_timer_create(&args,&timer)!=ESP_OK) ESP.restart();
     esp_timer_start_periodic(timer,SAMPLE_MS*1000);

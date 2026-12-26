@@ -43,6 +43,18 @@ static inline uint32_t nofrendo_crc32(uint32_t crc, const uint8_t *buf, size_t l
 #endif
 #define MESSAGE_TRACE(x, ...) LOG_PRINTF(4, "~ %s: " x, __func__, ## __VA_ARGS__)
 
+/* &base[index] for arrays of 4-byte elements. GCC 8 never uses the Xtensa ADDX4 instruction for
+** this, it emits a shift and an addition, and computes them earlier than necessary. */
+#ifdef __XTENSA__
+#define ELEMENT4(base, index) ({ \
+   __typeof__(&(base)[0]) _e; \
+   __asm__("addx4 %0, %1, %2" : "=r"(_e) : "r"(index), "r"(&(base)[0])); \
+   _e; \
+})
+#else
+#define ELEMENT4(base, index) (&(base)[(index)])
+#endif
+
 #undef MIN
 #define MIN(a, b) ({__typeof__(a) _a = (a); __typeof__(b) _b = (b);_a < _b ? _a : _b; })
 #undef MAX

@@ -78,13 +78,13 @@ static void setpage(uint32 page, uint8 *ptr, uint32 extra_flags)
    mem.flags[page] = flags;
 }
 
-void mem_setpage(uint32 page, uint8 *ptr)
+IRAM_ATTR void mem_setpage(uint32 page, uint8 *ptr)
 {
    setpage(page, ptr, 0);
 }
 
 /* The cartridge might be directly mapped from flash. Writing to it would crash, not just be ignored! */
-void mem_setpage_readonly(uint32 page, uint8 *ptr)
+IRAM_ATTR void mem_setpage_readonly(uint32 page, uint8 *ptr)
 {
    setpage(page, ptr, MEM_PAGE_READ_ONLY);
 }
@@ -109,11 +109,11 @@ uint8 *mem_getpage(uint32 page)
 /* read a byte of 6502 memory space */
 __attribute__((noinline)) IRAM_ATTR uint8 mem_getbyte(uint32 address)
 {
-   uint32 flags = mem.flags[address >> MEM_PAGESHIFT];
+   uint32 flags = *ELEMENT4(mem.flags, address >> MEM_PAGESHIFT);
 
    if (flags & MEM_PAGE_HAS_READ_HANDLER)
    {
-      for (const mem_read_handler_t *mr = mem.page_read_handlers[address >> MEM_PAGESHIFT]; mr->handler != NULL; mr++)
+      for (const mem_read_handler_t *mr = *ELEMENT4(mem.page_read_handlers, address >> MEM_PAGESHIFT); mr->handler != NULL; mr++)
       {
          if (address >= mr->min_range && address <= mr->max_range)
             return mr->handler(address);
@@ -122,7 +122,7 @@ __attribute__((noinline)) IRAM_ATTR uint8 mem_getbyte(uint32 address)
 
    if (flags & MEM_PAGE_HAS_MEMORY)
    {
-      return mem.pages[address >> MEM_PAGESHIFT][address];
+      return (*ELEMENT4(mem.pages, address >> MEM_PAGESHIFT))[address];
    }
 
    MESSAGE_DEBUG("Read unmapped region: $%4X\n", address);
@@ -132,11 +132,11 @@ __attribute__((noinline)) IRAM_ATTR uint8 mem_getbyte(uint32 address)
 /* write a byte of data to 6502 memory space */
 IRAM_ATTR void mem_putbyte(uint32 address, uint8 value)
 {
-   uint32 flags = mem.flags[address >> MEM_PAGESHIFT];
+   uint32 flags = *ELEMENT4(mem.flags, address >> MEM_PAGESHIFT);
 
    if (flags & MEM_PAGE_HAS_WRITE_HANDLER)
    {
-      for (const mem_write_handler_t *mw = mem.page_write_handlers[address >> MEM_PAGESHIFT]; mw->handler != NULL; mw++)
+      for (const mem_write_handler_t *mw = *ELEMENT4(mem.page_write_handlers, address >> MEM_PAGESHIFT); mw->handler != NULL; mw++)
       {
          if (address >= mw->min_range && address <= mw->max_range)
          {
@@ -148,7 +148,7 @@ IRAM_ATTR void mem_putbyte(uint32 address, uint8 value)
 
    if ((flags & (MEM_PAGE_HAS_MEMORY | MEM_PAGE_READ_ONLY)) == MEM_PAGE_HAS_MEMORY)
    {
-      mem.pages[address >> MEM_PAGESHIFT][address] = value;
+      (*ELEMENT4(mem.pages, address >> MEM_PAGESHIFT))[address] = value;
       return;
    }
 
